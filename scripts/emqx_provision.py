@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -50,7 +52,7 @@ def unit_rules(unit_id: str, org_id: str | None = None) -> list[dict]:
 
 def _api_request(
     base_url: str,
-    token: str | None,
+    auth_header: str | None,
     method: str,
     path: str,
     body=None,
@@ -58,8 +60,8 @@ def _api_request(
     url = base_url.rstrip("/") + path
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
+    if auth_header:
+        req.add_header("Authorization", auth_header)
     if body is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -75,29 +77,39 @@ def _api_request(
         return exc.code, payload
 
 
-def _emqx_jwt(base_url: str, username: str, password: str) -> str:
-    st, data = _api_request(
+def _basic_header(username: str, password: str) -> str:
+    raw = f"{username}:{password}".encode("utf-8")
+    return "Basic " + base64.b64encode(raw).decode("ascii")
+
+
+def _emqx_auth_header(base_url: str, username: str, password: str) -> str:
+    """Prefer EMQX API-key HTTP Basic; fall back to /api/v5/login Bearer JWT on 401."""
+    basic = _basic_header(username, password)
+    st, _ = _api_request(base_url, basic, "GET", "/api/v5/authentication")
+    if st != 401:
+        return basic
+    st_jwt, data = _api_request(
         base_url, None, "POST", "/api/v5/login", {"username": username, "password": password}
     )
-    if st != 200 or not isinstance(data, dict) or not data.get("token"):
-        raise RuntimeError(f"EMQX login failed ({st}): {data}")
-    return str(data["token"])
+    if st_jwt != 200 or not isinstance(data, dict) or not data.get("token"):
+        raise RuntimeError(f"EMQX auth failed (Basic 401; /login={st_jwt}): {data}")
+    return f"Bearer {data['token']}"
 
 
 def provision(
     *,
     base_url: str,
-    api_user: str = "admin",
+    api_user: str = "demo-admin",
     api_pass: str = "dev_password",
     manifest: dict | None = None,
     password: str = "devpass",
 ) -> dict:
-    token = _emqx_jwt(base_url, api_user, api_pass)
+    auth_hdr = _emqx_auth_header(base_url, api_user, api_pass)
 
-    # Ensure built_in_database password chain exists in CI/dev EMQX
+    # Ensure built_in_database authn & authz sources + no_match=deny in CI/dev EMQX
     _api_request(
         base_url,
-        token,
+        auth_hdr,
         "POST",
         "/api/v5/authentication",
         {
@@ -105,6 +117,20 @@ def provision(
             "backend": "built_in_database",
             "password_hash_algorithm": {"name": "bcrypt"},
         },
+    )
+    _api_request(
+        base_url,
+        auth_hdr,
+        "POST",
+        "/api/v5/authorization/sources",
+        {"type": "built_in_database", "enable": True},
+    )
+    _api_request(
+        base_url,
+        auth_hdr,
+        "PUT",
+        "/api/v5/authorization/settings",
+        {"no_match": "deny", "deny_action": "ignore"},
     )
 
     users: list[tuple[str, str, list[dict]]] = [
@@ -123,7 +149,7 @@ def provision(
     for uname, pw, rules in users:
         st, _ = _api_request(
             base_url,
-            token,
+            auth_hdr,
             "POST",
             f"/api/v5/authentication/{AUTHN_CHAIN_ID}/users",
             {"user_id": uname, "password": pw},
@@ -132,7 +158,7 @@ def provision(
             added += 1
         _api_request(
             base_url,
-            token,
+            auth_hdr,
             "PUT",
             "/api/v5/authorization/sources/built_in_database/rules/users/"
             + urllib.parse.quote(uname, safe=""),
@@ -145,8 +171,8 @@ def provision(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Provision Parsense EMQX users and literal ACLs")
     parser.add_argument("--base-url", default="http://127.0.0.1:18083")
-    parser.add_argument("--api-user", default="admin")
-    parser.add_argument("--api-pass", default="dev_password")
+    parser.add_argument("--api-user", default=os.environ.get("EMQX_API_USER", "demo-admin"))
+    parser.add_argument("--api-pass", default=os.environ.get("EMQX_API_PASS", "dev_password"))
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--password", default="devpass")
     args = parser.parse_args(argv)
