@@ -1,44 +1,112 @@
-"""
-Accounts — identity, membership, role scoping (database.md Compartments 1–2).
+"""Parsense Accounts — identity, dual auth, multi-org membership & RBAC scopes."""
 
-فارسی: هویت کاربر، عضویت سازمانی و دامنهٔ نقش‌ها — ترنسکریپتِ عیناً از database.md.
+from __future__ import annotations
 
-The doc's "ALTER TABLE auth_user ADD COLUMN is_platform_staff" is realized as
-a custom AUTH_USER_MODEL (CONSTRAINTS C-09): subclassing is the Django-
-canonical way to extend the user table so the extra column exists under BOTH
-real migrations and the --nomigrations model-state synthesis used by tests.
-Doc references to `auth_user` resolve to this table.
-"""
+import re
 
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import AbstractUser, UserManager
 from django.db import models
-from django.db.models import F, Value
+from django.db.models import F, Q, Value
 from django.db.models.functions import Coalesce, Now
+
+ORG_ROLES = ("owner", "operator", "viewer")
+STAFF_ROLES = ("admin", "support", "hardware", "installer")
+
+_PHONE_CLEAN_RE = re.compile(r"[\s\-\(\)]+")
+_E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+
+
+def normalize_email(raw: str | None) -> str | None:
+    """Normalize email address; blank strings map to SQL NULL."""
+    if raw is None:
+        return None
+    val = str(raw).strip().lower()
+    return val or None
+
+
+def normalize_phone_number(raw: str | None) -> str | None:
+    """Normalize phone number into E.164 (converting Iranian 09xxxxxxxxx -> +989xxxxxxxxx)."""
+    if raw is None:
+        return None
+    cleaned = _PHONE_CLEAN_RE.sub("", str(raw).strip())
+    if not cleaned:
+        return None
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    elif cleaned.startswith("09") and len(cleaned) == 11 and cleaned[1:].isdigit():
+        cleaned = "+98" + cleaned[1:]
+    elif cleaned.startswith("9") and len(cleaned) == 10 and cleaned.isdigit():
+        cleaned = "+98" + cleaned
+    elif cleaned.startswith("98") and not cleaned.startswith("+") and cleaned.isdigit():
+        cleaned = "+" + cleaned
+    return cleaned
+
+
+def is_valid_phone_number(normalized: str | None) -> bool:
+    return bool(normalized and _E164_RE.match(normalized))
+
+
+class ParsenseUserManager(UserManager):
+    """User manager preserving NULL for empty email/phone_number on unique constraints."""
+
+    use_in_migrations = True
+
+    def _create_user(self, username, email, password, **extra_fields):
+        email_norm = normalize_email(email)
+        extra_fields["phone_number"] = normalize_phone_number(extra_fields.get("phone_number"))
+        if not username:
+            raise ValueError("The given username must be set")
+        user = self.model(username=username, email=email_norm, **extra_fields)
+        user.set_password(password)
+        user.save(using=self._db)
+        return user
+
+    def create_user(self, username, email=None, password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", False)
+        extra_fields.setdefault("is_superuser", False)
+        return self._create_user(username, email, password, **extra_fields)
+
+    def create_superuser(self, username, email=None, password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        if extra_fields.get("is_staff") is not True:
+            raise ValueError("Superuser must have is_staff=True.")
+        if extra_fields.get("is_superuser") is not True:
+            raise ValueError("Superuser must have is_superuser=True.")
+        return self._create_user(username, email, password, **extra_fields)
 
 
 class User(AbstractUser):
-    id = models.AutoField(primary_key=True)  # doc: auth_user.id INT (serial)
-    # GS-fix 2026-08-22 platform-support path flag; BYPASSRLS deliberately NOT
-    # granted at the DB level (Security §4.5).
+    """Custom user supporting username/email/phone dual auth and platform staff roles."""
+
+    id = models.AutoField(primary_key=True)
+    email = models.EmailField(max_length=254, unique=True, null=True, blank=True)
+    phone_number = models.CharField(max_length=20, unique=True, null=True, blank=True)
     is_platform_staff = models.BooleanField(default=False)
-    # M5-02: platform review role — "admin"/"support" are the DEFAULT
-    # reviewers per TASKS M5-02; `_can_review` in apps/provisioning/api.py
-    # reads this axis (superuser always passes). NULL = no platform role.
     staff_role = models.CharField(max_length=30, null=True, blank=True)
+
+    objects = ParsenseUserManager()
 
     class Meta:
         db_table = "accounts_user"
+        constraints = [
+            models.CheckConstraint(
+                check=Q(staff_role__isnull=True) | Q(staff_role__in=list(STAFF_ROLES)),
+                name="ck_accounts_user_staff_role",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "email" in update_fields:
+            self.email = normalize_email(self.email)
+        if update_fields is None or "phone_number" in update_fields:
+            self.phone_number = normalize_phone_number(self.phone_number)
+        super().save(*args, **kwargs)
 
 
 class PlatformStaffMFA(models.Model):
-    """M7-07: staff MFA enrollment (Security Architecture §4.5 activation).
-
-    One row per platform-staff user; `secret` is the TOTP shared secret in
-    pyotp-native base32, `confirmed_at` flips only after the first live code
-    verifies — a two-step enroll so a typo'd secret never locks the on-call
-    engineer out. Login refuses platform-staff users without a CONFIRMED row.
-    Tenant accounts get no row: tenant MFA is Phase 2 (SEC-MFA).
-    """
+    """TOTP MFA enrollment for platform staff (two-step confirm before login succeeds)."""
 
     user = models.OneToOneField(
         "accounts.User", on_delete=models.CASCADE, related_name="platform_mfa"
@@ -52,11 +120,13 @@ class PlatformStaffMFA(models.Model):
 
 
 class OrgMember(models.Model):
-    id = models.AutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, null=True, related_name="+")
-    user = models.ForeignKey(User,
+    """Tenant membership binding a User to an Organization with a single base role."""
 
-        db_column="user", on_delete=models.RESTRICT, null=True, related_name="+")
+    id = models.AutoField(primary_key=True)
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    user = models.ForeignKey(
+        User, db_column="user", on_delete=models.RESTRICT, related_name="+"
+    )
     role = models.CharField(max_length=50)
     is_active = models.BooleanField(default=True, null=True)
     joined_at = models.DateTimeField(null=True, db_default=Now())
@@ -65,75 +135,71 @@ class OrgMember(models.Model):
         db_table = "org_members"
         constraints = [
             models.UniqueConstraint(fields=["org", "user"], name="uq_org_members_org_user"),
+            models.CheckConstraint(
+                check=Q(role__in=list(ORG_ROLES)),
+                name="ck_org_members_role",
+            ),
         ]
         indexes = [
-            # Doc: "Index for Django middleware tenant resolution" (v0.2 middleware).
             models.Index(fields=["user"], name="idx_org_members_user"),
         ]
 
 
 class AccountRoleScope(models.Model):
-    """Role scoping with NULL = access to ALL resources at that level.
-
-    province_id (2026-08-23, Tracker §4i): regional scoping for the Device
-    Installer — farm_id NULL + saloon_id NULL + province_id set sees only
-    farms in that province; NULL province = unrestricted within the org.
-    """
+    """Optional narrowing of operator/viewer access to specific SensorGroup or SensorSlot rows."""
 
     id = models.AutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, null=True, related_name="+")
-    user = models.ForeignKey(User,
-
-        db_column="user", on_delete=models.RESTRICT, null=True, related_name="+")
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    user = models.ForeignKey(
+        User, db_column="user", on_delete=models.RESTRICT, related_name="+"
+    )
     role = models.CharField(max_length=50)
-    province = models.ForeignKey("geography.Province", on_delete=models.RESTRICT, null=True, blank=True, related_name="+")
-    farm = models.ForeignKey("farms.Farm", on_delete=models.RESTRICT, null=True, blank=True, related_name="+")
-    saloon = models.ForeignKey("farms.Saloon", on_delete=models.RESTRICT, null=True, blank=True, related_name="+")
+    group = models.ForeignKey(
+        "devices.SensorGroup",
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    slot = models.ForeignKey(
+        "devices.SensorSlot",
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     assigned_at = models.DateTimeField(null=True, db_default=Now())
 
     class Meta:
         db_table = "account_role_scopes"
         constraints = [
-            # Verbatim COALESCE unique from the doc — functional unique constraint.
+            models.CheckConstraint(
+                check=Q(role__in=list(ORG_ROLES)),
+                name="ck_account_role_scopes_role",
+            ),
             models.UniqueConstraint(
-                Coalesce(F("province"), Value(-1)),
-                Coalesce(F("farm"), Value(-1)),
-                Coalesce(F("saloon"), Value(-1)),
+                Coalesce(F("group"), Value(-1)),
+                Coalesce(F("slot"), Value(-1)),
                 F("org"),
                 F("user"),
                 F("role"),
                 name="uq_account_role_scopes_scope",
             ),
         ]
+        indexes = [
+            models.Index(fields=["org", "user"], name="idx_role_scopes_org_user"),
+        ]
 
 
 class UserSession(models.Model):
-    """M6-10 (contract v1.7.0 §7 design): one row per live refresh token.
-
-    WHY: the O11/O12 session list/revoke contract needs a per-login register,
-    and the token_blacklist app is DELIBERATELY never installed (base.py: the
-    blacklist would promise revocation v0.x does not implement). This table is
-    the register instead:
-
-    - refresh_jti (unique) keys the row; O12 revocation flips revoked_at and
-      the RefreshView override then refuses any refresh whose jti is revoked —
-      the "refresh line dies" of the contract, sized at one cheap indexed
-      lookup per refresh (15-min access expiry still applies, as contracted).
-    - ip / user_agent come from the login/refresh request (best-effort strings
-      — a proxy chain is not parsed here, REMOTE_ADDR is honest).
-    - last_seen_at updates on every successful refresh; `current` in O11 is
-      derived per-request (never stored).
-
-    فارسی: یک ردیف به‌ازای هر توکنِ نوسازی زنده؛ ابطال یعنی ست‌شدنِ revoked_at و
-    ردِ نوسازی بعدی بر اساس jti — بدونِ نصبِ اپِ blacklist که همیشه ممنوع بود.
-    """
+    """Per-login refresh token register enabling selective session listing & revocation."""
 
     id = models.AutoField(primary_key=True)
-    user = models.ForeignKey("User", on_delete=models.RESTRICT, related_name="+")
+    user = models.ForeignKey("accounts.User", on_delete=models.RESTRICT, related_name="+")
     refresh_jti = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(null=True, db_default=Now())
     last_seen_at = models.DateTimeField(null=True, db_default=Now())
-    ip = models.GenericIPAddressField(null=True, blank=True)  # INET on postgres
+    ip = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=400, null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 

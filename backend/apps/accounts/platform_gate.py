@@ -20,6 +20,11 @@ HARDWARE_STAFF_ROLES = frozenset({"hardware", "admin"})
 # Who may read the inventory (support needs visibility, not write access).
 INVENTORY_READ_ROLES = frozenset({"hardware", "admin", "support"})
 
+# Controlled B2B organization management & installer workflows.
+PLATFORM_ORG_WRITE_ROLES = frozenset({"admin"})
+PLATFORM_ORG_READ_ROLES = frozenset({"admin", "support"})
+INSTALLER_STAFF_ROLES = frozenset({"installer", "admin"})
+
 
 def staff_denied(request, roles):
     """Return a 403 Response when the caller is not allowed, else None.

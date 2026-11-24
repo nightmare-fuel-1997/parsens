@@ -16,8 +16,8 @@ migrations never execute.
 ارزشِ لاگِ ممیزی در نام‌بردنِ عاملِ هر تغییر است.
 """
 
-SYSTEM_USERNAME = "system@morghdari"
-SYSTEM_EMAIL = "system@morghdari.invalid"  # .invalid is reserved (RFC 2606)
+SYSTEM_USERNAME = "system@parsense"
+SYSTEM_EMAIL = "system@parsense.invalid"  # .invalid is reserved (RFC 2606)
 
 
 def get_system_user():

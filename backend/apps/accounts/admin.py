@@ -1,9 +1,4 @@
-"""Accounts admin — full superuser CRUD (2026-09-19).
-
-Roles are NOT a table: granting a role = creating/editing OrgMember /
-AccountRoleScope rows below (role enum: owner, manager, engineer, doctor,
-worker, installer, reviewer).
-"""
+"""Django Admin registration for Parsense accounts."""
 
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as AuthUserAdmin
@@ -17,18 +12,19 @@ class UserAdmin(BypassRLSModelAdmin, AuthUserAdmin):
     list_display = (
         "username",
         "email",
+        "phone_number",
         "is_staff",
         "is_superuser",
         "is_platform_staff",
         "staff_role",
         "is_active",
     )
-    list_filter = ("is_staff", "is_superuser", "is_platform_staff", "is_active")
+    list_filter = ("is_staff", "is_superuser", "is_platform_staff", "staff_role", "is_active")
     fieldsets = AuthUserAdmin.fieldsets + (
-        ("Platform", {"fields": ("is_platform_staff", "staff_role")}),
+        ("Contact & Platform", {"fields": ("phone_number", "is_platform_staff", "staff_role")}),
     )
     add_fieldsets = AuthUserAdmin.add_fieldsets + (
-        ("Platform", {"fields": ("is_platform_staff", "staff_role")}),
+        ("Contact & Platform", {"fields": ("phone_number", "is_platform_staff", "staff_role")}),
     )
 
 

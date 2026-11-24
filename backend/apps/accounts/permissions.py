@@ -1,30 +1,6 @@
-"""RBAC choke point — require_role + farm/saloon/province narrowing (M2-06).
+"""RBAC choke point — role checks and SensorGroup/SensorSlot scope narrowing."""
 
-WHY: Security Architecture §4.1b freezes WHO the token says you are; THIS
-module is the single place deciding WHAT that token may do (TUTORIAL §3.4:
-scattered `if user.role ==` checks are how privilege escalation bugs are born).
-
-Two shapes, one rule source:
-- require_role(*roles): plain-Django decorator, byte-for-byte the TUTORIAL
-  §3.4 pattern (403 JSON on no intersection with the token's roles claim).
-- RequireRole: DRF permission-class twin for API views, reading the SAME
-  validated claims (middleware stash first, token payload second) — never the
-  DB, because roles are frozen at token birth.
-
-Scope narrowing (account_role_scopes, database.md Compartments 1–2):
-a scope ROW narrows with NULL = "ALL at that level":
-    saloon set     → exactly that saloon (farm view: its parent farm only)
-    farm set       → that farm / its saloons
-    province set   → farms inside that province (Device Installer regional case)
-    all NULL       → whole org
-ZERO scope rows means UNNARROWED: the surface is governed by the member's base
-role alone. This is forced by contract v1.4.3's invite endpoint, which creates
-memberships WITHOUT scope rows — an owner invited that way must see the whole
-org. Scopes therefore only ever NARROW, never widen.
-
-فارسی: تنها محلِ تصمیمِ دسترسی — نقش‌ها از ادعاهای توکن خوانده می‌شوند و دامنهٔ
-مزرعه/سالن/استان فقط از همین‌جا محدود می‌شود؛ نبودِ ردیفِ دامنه یعنی کل سازمان.
-"""
+from __future__ import annotations
 
 from functools import wraps
 from http import HTTPStatus
@@ -33,7 +9,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 
 from apps.accounts.models import AccountRoleScope
-from apps.farms.models import Farm, Saloon
+from apps.devices.models import SensorGroup, SensorSlot
 from apps.tenants.middleware import CLAIMS_ATTR
 
 
@@ -47,12 +23,14 @@ def _claims(request) -> dict:
 
 
 def require_role(*roles):
-    """Plain-Django RBAC decorator — TUTORIAL §3.4 verbatim shape."""
+    """Plain-Django RBAC decorator reading frozen token roles."""
+
+    allowed = set(roles)
 
     def deco(view):
         @wraps(view)
         def wrapped(request, *args, **kwargs):
-            if not set(roles) & set(_claims(request).get("roles", [])):
+            if not (allowed & set(_claims(request).get("roles", []))):
                 return JsonResponse({"error": "forbidden"}, status=HTTPStatus.FORBIDDEN)
             return view(request, *args, **kwargs)
 
@@ -62,7 +40,7 @@ def require_role(*roles):
 
 
 class RequireRole:
-    """DRF permission twin of require_role — same claims, same verdict."""
+    """DRF permission twin of require_role."""
 
     def __init__(self, *roles):
         self.roles = set(roles)
@@ -71,37 +49,76 @@ class RequireRole:
         return bool(self.roles & set(_claims(request).get("roles", [])))
 
 
-def scoped_farms(user, org):
-    """Farm queryset narrowed by scopes; None = unnarrowed (full org farms)."""
-    rows = list(AccountRoleScope.objects.filter(user=user, org=org))
+def _resolve_scope_rows(user, org):
+    if user is None or not getattr(user, "is_authenticated", False):
+        return []
+    return list(AccountRoleScope.objects.filter(user=user, org=org))
+
+
+def scoped_groups(user, org):
+    """SensorGroup queryset narrowed by AccountRoleScope; None = whole org."""
+    rows = _resolve_scope_rows(user, org)
+    if not rows:
+        return None
+    group_ids: set[int] = set()
+    slot_ids: set[int] = set()
+    for row in rows:
+        if row.group_id is None and row.slot_id is None:
+            return None  # Explicit whole-org scope row
+        if row.group_id is not None:
+            group_ids.add(row.group_id)
+        if row.slot_id is not None:
+            slot_ids.add(row.slot_id)
+    if slot_ids:
+        parent_groups = SensorSlot.objects.filter(
+            org=org, pk__in=slot_ids, group_id__isnull=False
+        ).values_list("group_id", flat=True)
+        group_ids.update(parent_groups)
+    return SensorGroup.objects.filter(org=org, pk__in=group_ids)
+
+
+def scoped_slots(user, org):
+    """SensorSlot queryset narrowed by AccountRoleScope; None = whole org."""
+    rows = _resolve_scope_rows(user, org)
     if not rows:
         return None
     combined = Q()
+    has_constraint = False
     for row in rows:
-        if row.saloon_id:
-            combined |= Q(pk=row.farm_id)  # the parent farm of that saloon only
-        elif row.farm_id:
-            combined |= Q(pk=row.farm_id)
-        elif row.province_id:
-            combined |= Q(province_id=row.province_id)
-        else:
-            combined |= Q()  # fully NULL row = whole org
-    return Farm.objects.filter(org=org).filter(combined)
-
-
-def scoped_saloons(user, org):
-    """Saloon queryset narrowed by scopes; None = unnarrowed (full org saloons)."""
-    rows = list(AccountRoleScope.objects.filter(user=user, org=org))
-    if not rows:
+        if row.group_id is None and row.slot_id is None:
+            return None  # Whole org row
+        if row.slot_id is not None:
+            combined |= Q(pk=row.slot_id)
+            has_constraint = True
+        elif row.group_id is not None:
+            combined |= Q(group_id=row.group_id)
+            has_constraint = True
+    if not has_constraint:
         return None
-    combined = Q()
-    for row in rows:
-        if row.saloon_id:
-            combined |= Q(pk=row.saloon_id)
-        elif row.farm_id:
-            combined |= Q(farm_id=row.farm_id)
-        elif row.province_id:
-            combined |= Q(farm__province_id=row.province_id)
-        else:
-            combined |= Q()  # fully NULL row = whole org
-    return Saloon.objects.filter(org=org).filter(combined)
+    return SensorSlot.objects.filter(org=org).filter(combined)
+
+
+def allowed_slot_ids(user, org) -> set[int] | None:
+    """Return set of allowed SensorSlot IDs for (user, org), or None if whole org."""
+    qs = scoped_slots(user, org)
+    if qs is None:
+        return None
+    return set(qs.values_list("id", flat=True))
+
+
+def can_access_slot(user, org, slot_or_id) -> bool:
+    """True if user is allowed to read/interact with `slot_or_id` in `org`."""
+    slot_id = getattr(slot_or_id, "pk", slot_or_id)
+    allowed = allowed_slot_ids(user, org)
+    if allowed is None:
+        return SensorSlot.objects.filter(org=org, pk=slot_id).exists()
+    return int(slot_id) in allowed
+
+
+def can_access_group(user, org, group_or_id) -> bool:
+    """True if user is allowed to read/interact with `group_or_id` in `org`."""
+    group_id = getattr(group_or_id, "pk", group_or_id)
+    qs = scoped_groups(user, org)
+    if qs is None:
+        return SensorGroup.objects.filter(org=org, pk=group_id).exists()
+    return qs.filter(pk=group_id).exists()

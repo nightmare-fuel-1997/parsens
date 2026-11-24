@@ -37,6 +37,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE ON SEQUENCES TO parsense_app;
 
+-- Grant DML on any existing tables/sequences (safe when run inside migrate).
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app;
+
 -- EMQX reader: SELECT on exactly the four authn/authz tables.
 DO $$
 BEGIN

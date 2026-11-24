@@ -30,7 +30,7 @@ import pyotp
 from apps.accounts.models import PlatformStaffMFA
 
 WINDOW = 1  # ±30s clock skew tolerance (RFC 6238 recommendation)
-ISSUER = "Morghdari"
+ISSUER = "Parsense"
 
 
 def _totp(secret: str) -> pyotp.TOTP:

@@ -1,22 +1,10 @@
-"""Throttles — M6-10 (contract v1.7.0 O10).
-
-The v1.5.0 surface carries NO default DRF throttle (nginx owns coarse
-limits; adding one now would 429 existing paths the contract never
-documented as rate-limited). The ONE new strict lane is the O10 password
-change: 3/min PER USER (spec §2) — a brute-force gate on the credential
-rotation path. Scope is hardcoded here (not a view attribute) because
-api_view-wrapped FBVs lose view attributes; SimpleRateThrottle reads the
-rate from THROTTLE_RATES[scope] (additive REST_FRAMEWORK key, base.py).
-
-فارسی: تنها مسیرِ سخت‌گیرانهٔ نرخ، تغییرِ رمز عبور است — سه بار در دقیقه به‌ازای
-هر کاربر؛ بقیهٔ مسیرها بدونِ نرخ‌گیرِ پیش‌فرض می‌مانند تا قراردادِ ۱.۵.۰ دست‌نخورده بماند.
-"""
+"""DRF rate throttles for Parsense authentication & strict ops endpoints."""
 
 from rest_framework.throttling import SimpleRateThrottle
 
 
 class UserRateThrottle3PerMinute(SimpleRateThrottle):
-    """O10's auth_strict lane: 3/min keyed by username (then IP)."""
+    """Strict 3/min throttle per authenticated user (password change)."""
 
     scope = "auth_strict"
 
@@ -26,29 +14,48 @@ class UserRateThrottle3PerMinute(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
+def _extract_login_identifier(request) -> str:
+    try:
+        data = getattr(request, "data", None)
+        getter = getattr(data, "get", None)
+        if callable(getter):
+            for key in ("identifier", "username", "email", "phone_number"):
+                val = str(getter(key) or "").strip().lower()
+                if val:
+                    return val
+    except Exception:
+        pass
+    return ""
+
+
 class LoginRateThrottle(SimpleRateThrottle):
-    """BUG-5 (QA 1.26): login brute-force gate — auth_login 60/min per ATTEMPTED username.
-
-    WHY: POST /auth/login/ carried no DRF throttle, so one account could be
-    bombed without limit. Keyed by the attempted username (NOT the shared
-    client IP) so the test suite's distinct-user bursts — densest module 43
-    total logins, densest single username 13 (ops-engineer in m6_10) — never
-    collide with the 60/min lane, while a single-account burst still 429s.
-
-    فارسی: نرخ‌گیرِ ورود — ۶۰ در دقیقه به‌ازای نامِ کاربریِ تلاش‌شده (نه IP) تا
-    انفجارِ آزمون‌ها خطا ندهد ولی حمله به یک حساب بسته شود.
-    """
+    """60/min per attempted login identifier to limit brute-force without blocking bursts."""
 
     scope = "auth_login"
 
     def get_cache_key(self, request, view):
-        username = ""
-        try:
-            data = getattr(request, "data", None)
-            getter = getattr(data, "get", None)
-            if callable(getter):
-                username = str(getter("username") or "").strip().lower()
-        except Exception:
-            username = ""
-        ident = f"login:{username}" if username else self.get_ident(request)
+        identifier = _extract_login_identifier(request)
+        ident = f"login:{identifier}" if identifier else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class OtpRequestThrottle(SimpleRateThrottle):
+    """5/min per requested OTP target identifier."""
+
+    scope = "otp_request"
+
+    def get_cache_key(self, request, view):
+        identifier = _extract_login_identifier(request)
+        ident = f"otp_req:{identifier}" if identifier else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class OtpVerifyThrottle(SimpleRateThrottle):
+    """10/min per OTP verification target identifier."""
+
+    scope = "otp_verify"
+
+    def get_cache_key(self, request, view):
+        identifier = _extract_login_identifier(request)
+        ident = f"otp_ver:{identifier}" if identifier else self.get_ident(request)
         return self.cache_format % {"scope": self.scope, "ident": ident}

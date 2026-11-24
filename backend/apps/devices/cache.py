@@ -1,22 +1,16 @@
-"""Authoritative Redis and Django cache invalidation for GatewaySlot.
+"""Authoritative Redis and Django cache invalidation for Parsense SensorSlot & DeviceUnit."""
 
-Maintains consistency across:
-  - Option A+1 Redis subscriber metadata caches:
-      gw:status:{slot_id}               (TTL 60s)
-      gw:ident:{org_id}:{slot_id}       (TTL 300s + jitter)
-      gw:neg:{org_id}:{slot_id}         (TTL 30s)
-  - Legacy Django status cache:
-      gateway:status:{slot_id}
-"""
+from __future__ import annotations
 
 import logging
 import os
+
 import redis
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-STATUS_CACHE_KEY = "gateway:status:{slot_id}"
+SLOT_STATUS_CACHE_KEY = "slot:status:{slot_id}"
 _redis_client = None
 
 
@@ -29,42 +23,41 @@ def get_redis_client():
 
 
 def set_redis_client(client) -> None:
-    """Set the Redis client instance (used for testing and dependency injection)."""
+    """Inject a mock/fake Redis client for tests."""
     global _redis_client
     _redis_client = client
 
 
-def invalidate_gateway_slot_caches(slot_id: str, org_id: str | None = None, *, client=None) -> None:
-    """Invalidate all authoritative subscriber Redis caches and Django status caches.
+def invalidate_slot_caches(
+    slot_id: int | str | None = None,
+    org_id: str | None = None,
+    unit_id: str | None = None,
+    *,
+    client=None,
+) -> None:
+    """Invalidate subscriber binding/negative/status caches and Django slot status cache."""
+    keys_to_del: list[str] = []
+    if slot_id is not None:
+        s_id = str(slot_id)
+        try:
+            cache.delete(SLOT_STATUS_CACHE_KEY.format(slot_id=s_id))
+        except Exception:
+            logger.exception("failed to invalidate django status cache for slot %s", s_id)
+        keys_to_del.append(f"slot:status:{s_id}")
 
-    This is the single canonical invalidation function for gateway metadata across
-    the entire backend.
+    if unit_id:
+        u_id = str(unit_id)
+        keys_to_del.append(f"unit:status:{u_id}")
+        if org_id:
+            o_id = str(org_id)
+            keys_to_del.append(f"unit:bind:{o_id}:{u_id}")
+            keys_to_del.append(f"unit:neg:{o_id}:{u_id}")
 
-    Covers:
-      - gw:status:{slot_id}
-      - gw:ident:{org_id}:{slot_id}  (when org_id is provided)
-      - gw:neg:{org_id}:{slot_id}    (when org_id is provided)
-      - legacy gateway:status:{slot_id}
-    """
-    if not slot_id:
+    if not keys_to_del:
         return
 
-    slot_id_str = str(slot_id)
-    org_id_str = str(org_id) if org_id is not None else None
-
-    # 1. Invalidate legacy Django cache key (M5)
-    try:
-        cache.delete(STATUS_CACHE_KEY.format(slot_id=slot_id_str))
-    except Exception:
-        logger.exception("failed to invalidate django status cache for slot %s", slot_id_str)
-
-    # 2. Invalidate subscriber Redis keys (Option A+1)
     try:
         r = client or get_redis_client()
-        keys_to_del = [f"gw:status:{slot_id_str}"]
-        if org_id_str:
-            keys_to_del.append(f"gw:ident:{org_id_str}:{slot_id_str}")
-            keys_to_del.append(f"gw:neg:{org_id_str}:{slot_id_str}")
         r.delete(*keys_to_del)
     except Exception:
-        logger.exception("failed to invalidate redis gateway cache for slot %s", slot_id_str)
+        logger.exception("failed to invalidate redis caches: %s", keys_to_del)
