@@ -125,7 +125,7 @@ def provision(
         "/api/v5/authorization/sources",
         {"type": "built_in_database", "enable": True},
     )
-    if st_src not in (200, 201, 400, 409):
+    if st_src not in (200, 201, 204, 400, 409):
         raise RuntimeError(f"EMQX failed adding built_in_database authz source ({st_src}): {err_src}")
 
     st_del, err_del = _api_request(base_url, auth_hdr, "DELETE", "/api/v5/authorization/sources/file")
