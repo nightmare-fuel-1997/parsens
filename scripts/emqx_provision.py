@@ -118,20 +118,29 @@ def provision(
             "password_hash_algorithm": {"name": "bcrypt"},
         },
     )
-    _api_request(
+    st_src, err_src = _api_request(
         base_url,
         auth_hdr,
         "POST",
         "/api/v5/authorization/sources",
         {"type": "built_in_database", "enable": True},
     )
-    _api_request(
+    if st_src not in (200, 201, 400, 409):
+        raise RuntimeError(f"EMQX failed adding built_in_database authz source ({st_src}): {err_src}")
+
+    st_del, err_del = _api_request(base_url, auth_hdr, "DELETE", "/api/v5/authorization/sources/file")
+    if st_del not in (200, 204, 404):
+        raise RuntimeError(f"EMQX failed removing default file authz source ({st_del}): {err_del}")
+
+    st_set, err_set = _api_request(
         base_url,
         auth_hdr,
         "PUT",
         "/api/v5/authorization/settings",
-        {"no_match": "deny", "deny_action": "ignore"},
+        {"no_match": "deny", "deny_action": "ignore", "cache": {"enable": False}},
     )
+    if st_set not in (200, 204):
+        raise RuntimeError(f"EMQX failed updating authorization settings ({st_set}): {err_set}")
 
     users: list[tuple[str, str, list[dict]]] = [
         ("demo-sub", password, subscriber_rules()),
@@ -147,7 +156,8 @@ def provision(
 
     added = 0
     for uname, pw, rules in users:
-        st, _ = _api_request(
+        quoted = urllib.parse.quote(uname, safe="")
+        st, err_user = _api_request(
             base_url,
             auth_hdr,
             "POST",
@@ -156,14 +166,36 @@ def provision(
         )
         if st in (200, 201):
             added += 1
-        _api_request(
+        elif st == 409:
+            st_pw, err_pw = _api_request(
+                base_url,
+                auth_hdr,
+                "PUT",
+                f"/api/v5/authentication/{AUTHN_CHAIN_ID}/users/{quoted}",
+                {"password": pw},
+            )
+            if st_pw not in (200, 204):
+                raise RuntimeError(f"EMQX password update failed for {uname} ({st_pw}): {err_pw}")
+        else:
+            raise RuntimeError(f"EMQX user create failed for {uname} ({st}): {err_user}")
+
+        st_rule, err_rule = _api_request(
             base_url,
             auth_hdr,
             "PUT",
-            "/api/v5/authorization/sources/built_in_database/rules/users/"
-            + urllib.parse.quote(uname, safe=""),
-            rules,
+            f"/api/v5/authorization/sources/built_in_database/rules/users/{quoted}",
+            {"username": uname, "rules": rules},
         )
+        if st_rule == 404:
+            st_rule, err_rule = _api_request(
+                base_url,
+                auth_hdr,
+                "POST",
+                "/api/v5/authorization/sources/built_in_database/rules/users",
+                [{"username": uname, "rules": rules}],
+            )
+        if st_rule not in (200, 201, 204):
+            raise RuntimeError(f"EMQX ACL rule upsert failed for {uname} ({st_rule}): {err_rule}")
 
     return {"users": [u[0] for u in users], "added": added}
 
