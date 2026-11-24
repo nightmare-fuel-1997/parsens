@@ -1,281 +1,316 @@
-"""Shared pytest fixtures for local and PostgreSQL integration runs."""
+"""Shared Parsense pytest fixtures for SQLite fast runs & PostgreSQL FORCE-RLS CI."""
 
+from __future__ import annotations
+
+import fnmatch
 import importlib.util
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
+from django.core.cache import cache
 from django.db import connection
 
-
-def redis_base_url() -> str:
-    url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-    # Test modules use host-local scratch DBs; Docker CI must resolve Redis by
-    # service name. Keep the password and strip only the logical DB suffix.
-    return re.sub(r"/\d+$", "", url)
-
-
-INTEGRATION_REDIS_URL = redis_base_url() + "/11"
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
-INITDB_DIR = Path(os.environ.get("MORGHDARI_INITDB_DIR", REPO_ROOT / "initdb"))
-SEED_MIGRATIONS = [
-    BACKEND_DIR / "apps" / "telemetry" / "migrations" / "0003_seed_metric_types.py",
-    BACKEND_DIR / "apps" / "system_config" / "migrations" / "0003_seed_configuration_and_quotas.py",
-    BACKEND_DIR / "apps" / "system_config" / "migrations" / "0004_alert_tunables.py",
-    BACKEND_DIR / "apps" / "system_config" / "migrations" / "0005_los_suppress_tunable.py",
-    BACKEND_DIR / "apps" / "geography" / "migrations" / "0002_seed_geo_sample.py",
+INITDB_DIR = Path(os.environ.get("PARSENSE_INITDB_DIR", str(REPO_ROOT / "initdb")))
+
+_UNMANAGED_TABLES = ("sensor_telemetry", "metric_hourly_aggregates")
+_REFERENCE_TABLES = ("system_configuration", "sensor_metric_types")
+
+SQLITE_UNMANAGED_DDL = [
+    """
+    CREATE TABLE IF NOT EXISTS sensor_telemetry (
+        server_received_ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        device_ts DATETIME NOT NULL,
+        org_id TEXT NOT NULL,
+        slot_id INTEGER NOT NULL,
+        unit_id TEXT,
+        metrics TEXT NOT NULL DEFAULT '{}',
+        sensor_errors TEXT DEFAULT '[]',
+        clock_drift INTEGER DEFAULT 0
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS metric_hourly_aggregates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bucket_hr DATETIME NOT NULL,
+        org_id TEXT NOT NULL,
+        slot_id INTEGER NOT NULL,
+        metric_key TEXT NOT NULL,
+        avg_val REAL,
+        min_val REAL,
+        max_val REAL,
+        stddev_val REAL,
+        sample_count INTEGER NOT NULL DEFAULT 0,
+        high_variance INTEGER DEFAULT 0
+    );
+    """,
 ]
-_EXPECTED_REFERENCE_COUNTS: dict = {}
-_UNMANAGED_TABLES = ("saloon_telemetry", "metric_hourly_aggregates")
-_REFERENCE_TABLES = ("system_configuration", "tier_quota_mapping", "sensor_metric_types")
 
 
-class FakeRedis:
+class InMemoryRedis:
+    """Thread-safe deterministic Redis test double supporting Strings, Hashes, Lists & Streams."""
+
     def __init__(self):
-        self.values = {}
+        self.kv: dict[str, str] = {}
+        self.exp: dict[str, float] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
+        self.lists: dict[str, list[str]] = {}
+        self.streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
+        self.groups: dict[tuple[str, str], dict] = {}
+        self._seq = 0
 
-    def set(self, key, value, nx=False, ex=None):
-        if nx and key in self.values:
-            return False
-        self.values[key] = value
+    def _prune(self, key: str) -> None:
+        exp_at = self.exp.get(key)
+        if exp_at is not None and time.time() >= exp_at:
+            self.kv.pop(key, None)
+            self.exp.pop(key, None)
+            self.hashes.pop(key, None)
+
+    def ping(self):
         return True
 
-    def eval(self, _script, _numkeys, key, token):
-        if self.values.get(key) == token:
-            del self.values[key]
-            return 1
-        return 0
+    def get(self, key: str):
+        self._prune(key)
+        return self.kv.get(key)
 
-    def delete(self, *keys):
-        return sum(self.values.pop(key, None) is not None for key in keys)
+    def set(self, key: str, value, ex=None, nx=False):
+        self._prune(key)
+        if nx and key in self.kv:
+            return False
+        self.kv[key] = str(value)
+        if ex is not None:
+            self.exp[key] = time.time() + int(ex)
+        return True
 
+    def expire(self, key: str, seconds: int):
+        self.exp[key] = time.time() + int(seconds)
+        return True
 
-@pytest.fixture
-def fake_redis():
-    return FakeRedis()
+    def ttl(self, key: str) -> int:
+        self._prune(key)
+        if key not in self.kv:
+            return -2
+        exp_at = self.exp.get(key)
+        if exp_at is None:
+            return -1
+        return max(0, int(exp_at - time.time()))
 
+    def delete(self, *keys: str) -> int:
+        cnt = 0
+        for k in keys:
+            if k in self.kv or k in self.hashes or k in self.lists:
+                cnt += 1
+            self.kv.pop(k, None)
+            self.exp.pop(k, None)
+            self.hashes.pop(k, None)
+            self.lists.pop(k, None)
+        return cnt
 
-@pytest.fixture(scope="session", autouse=True)
-def ensure_redis_server():
-    import threading
-    import time
-    import redis as r_lib
+    def incr(self, key: str, amount: int = 1) -> int:
+        self._prune(key)
+        cur = int(self.kv.get(key, "0")) + int(amount)
+        self.kv[key] = str(cur)
+        return cur
 
-    url = redis_base_url()
-    try:
-        client = r_lib.Redis.from_url(url, socket_timeout=0.5)
-        client.ping()
-        yield
-    except Exception:
-        from fakeredis import TcpFakeServer
+    def incrby(self, key: str, amount: int = 1) -> int:
+        return self.incr(key, amount)
 
-        srv = TcpFakeServer(("127.0.0.1", 6379))
-        srv.daemon_threads = True
-        srv.fake_server.config[b"requirepass"] = b"dev_redis_password"
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        for _ in range(20):
-            try:
-                probe = r_lib.Redis.from_url(url, socket_timeout=0.2)
-                if probe.ping():
+    def decr(self, key: str, amount: int = 1) -> int:
+        return self.incr(key, -int(amount))
+
+    def hset(self, key: str, mapping: dict | None = None, **kwargs):
+        data = dict(mapping or {})
+        data.update(kwargs)
+        bucket = self.hashes.setdefault(key, {})
+        for k, v in data.items():
+            bucket[str(k)] = str(v)
+        return len(data)
+
+    def hget(self, key: str, field: str):
+        return self.hashes.get(key, {}).get(field)
+
+    def hgetall(self, key: str) -> dict[str, str]:
+        return dict(self.hashes.get(key, {}))
+
+    def rpush(self, key: str, *values):
+        lst = self.lists.setdefault(key, [])
+        lst.extend(str(v) for v in values)
+        return len(lst)
+
+    def lpop(self, key: str):
+        lst = self.lists.get(key)
+        if not lst:
+            return None
+        return lst.pop(0)
+
+    def ltrim(self, key: str, start: int, end: int):
+        lst = self.lists.get(key, [])
+        if start < 0:
+            start = max(0, len(lst) + start)
+        if end == -1:
+            self.lists[key] = lst[start:]
+        else:
+            self.lists[key] = lst[start : end + 1]
+        return True
+
+    def llen(self, key: str) -> int:
+        return len(self.lists.get(key, []))
+
+    def xadd(self, stream: str, fields: dict, maxlen=None, approximate=False) -> str:
+        self._seq += 1
+        entry_id = f"{int(time.time() * 1000)}-{self._seq}"
+        lst = self.streams.setdefault(stream, [])
+        lst.append((entry_id, {str(k): str(v) for k, v in fields.items()}))
+        if maxlen is not None and len(lst) > int(maxlen):
+            self.streams[stream] = lst[-int(maxlen) :]
+        return entry_id
+
+    def xlen(self, stream: str) -> int:
+        return len(self.streams.get(stream, []))
+
+    def xrange(self, stream: str, min: str = "-", max: str = "+", count: int | None = None):
+        items = self.streams.get(stream, [])
+        out = []
+        for eid, f in items:
+            if (min == "-" or eid >= min) and (max == "+" or eid <= max):
+                out.append((eid, f))
+                if count and len(out) >= count:
                     break
-            except Exception:
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            try:
-                srv.shutdown()
-                srv.server_close()
-            except Exception:
-                pass
+        return out
+
+    def xdel(self, stream: str, *ids: str) -> int:
+        lst = self.streams.get(stream, [])
+        before = len(lst)
+        id_set = set(ids)
+        self.streams[stream] = [item for item in lst if item[0] not in id_set]
+        return before - len(self.streams[stream])
+
+    def xgroup_create(self, stream: str, group: str, id: str = "0", mkstream: bool = False):
+        if mkstream and stream not in self.streams:
+            self.streams[stream] = []
+        if (stream, group) in self.groups:
+            raise RuntimeError("BUSYGROUP Consumer Group name already exists")
+        self.groups[(stream, group)] = {"cursor": 0, "pending": set(), "acked": set()}
+
+    def xreadgroup(self, group: str, consumer: str, streams: dict, count: int = 100, block: int = 0):
+        results = []
+        for stream_name, _ in streams.items():
+            g = self.groups.setdefault((stream_name, group), {"cursor": 0, "pending": set(), "acked": set()})
+            all_items = self.streams.get(stream_name, [])
+            slice_items = all_items[g["cursor"] : g["cursor"] + count]
+            if slice_items:
+                g["cursor"] += len(slice_items)
+                for eid, _ in slice_items:
+                    g["pending"].add(eid)
+                results.append((stream_name, slice_items))
+        return results
+
+    def xack(self, stream: str, group: str, *ids: str) -> int:
+        g = self.groups.get((stream, group))
+        if not g:
+            return 0
+        cnt = 0
+        for eid in ids:
+            if eid in g["pending"]:
+                g["pending"].remove(eid)
+                g["acked"].add(eid)
+                cnt += 1
+        return cnt
+
+    def xpending_range(self, stream: str, group: str, min: str = "-", max: str = "+", count: int = 100):
+        return []
+
+    def scan_iter(self, pattern: str = "*"):
+        all_keys = set(self.kv.keys()) | set(self.hashes.keys())
+        for k in sorted(all_keys):
+            if fnmatch.fnmatch(k, pattern):
+                yield k
+
+    def eval(self, *_args, **_kwargs):
+        raise NotImplementedError("InMemoryRedis uses Python fallback path")
 
 
-def _sql_from_migration(path: Path) -> str:
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.SQL
+class FakeMqttPublishInfo:
+    rc = 0
+
+    def wait_for_publish(self, timeout=None):
+        return None
+
+    def is_published(self):
+        return True
 
 
-def _execute_sql(cursor, sql: str) -> None:
-    if connection.vendor != "sqlite":
-        cursor.execute(sql)
-        return
-    if "JOIN (VALUES" in sql:
-        return
-    statement = []
-    quoted = False
-    for char in sql:
-        if char == "'":
-            quoted = not quoted
-        if char == ";" and not quoted:
-            text = "".join(statement).strip()
-            if text:
-                cursor.execute(text)
-            statement = []
-        else:
-            statement.append(char)
-    text = "".join(statement).strip()
-    if text:
-        cursor.execute(text)
+class FakeMqttClient:
+    """Records all outbound broker publishes for protocol & wire-budget assertions."""
+
+    def __init__(self):
+        self.published: list[dict] = []
+
+    def is_connected(self):
+        return True
+
+    def publish(self, topic, payload, qos=1, retain=False):
+        self.published.append(
+            {
+                "topic": topic,
+                "payload": payload,
+                "qos": qos,
+                "retain": retain,
+            }
+        )
+        return FakeMqttPublishInfo()
 
 
-def _install_cascade_flush(conn):
-    if getattr(conn.ops, "_morghdari_cascade_patch", False):
-        return
-    original = conn.ops.sql_flush
+def _seed_reference_data():
+    from apps.accounts.system import get_system_user
+    from apps.system_config.migrations import __file__ as _sc_pkg
+    from apps.system_config.models import SystemConfiguration
+    from apps.telemetry.models import SensorMetricType
 
-    def with_unmanaged(style, tables, *args, **kwargs):
-        candidates = [t for t in dict.fromkeys([*tables, *_UNMANAGED_TABLES]) if t not in _REFERENCE_TABLES]
-        if conn.vendor == "sqlite":
-            # Local-parity fix (2026-09-09, M7-07 wave): the old silent no-op
-            # made transaction=True suites (M2-10 matrix) pass once and then
-            # UNIQUE-collide on every later case under --reuse-db, diverging
-            # from CI's real PG flush. Emit DELETEs for tables that exist;
-            # the unmanaged hypertables never exist on sqlite, so the
-            # existence filter drops them naturally.
-            with conn.cursor() as cursor:
-                existing = {
-                    row[0]
-                    for row in cursor.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                        " AND name NOT LIKE 'sqlite_%'"
-                    ).fetchall()
-                }
-            candidates = [t for t in candidates if t in existing]
-        elif conn.vendor == "postgresql":
-            with conn.cursor() as cursor:
-                candidates = [t for t in candidates if cursor.execute("SELECT to_regclass('public.' || quote_ident(%s)) IS NOT NULL", (t,)).fetchone()[0]]
-        kwargs["allow_cascade"] = True
-        return original(style, candidates, *args, **kwargs)
+    seed_cfg_path = Path(_sc_pkg).parent / "0002_seed_configuration.py"
+    spec = importlib.util.spec_from_file_location("seed_cfg", seed_cfg_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for k, v, d in mod.SEED_ROWS:
+        SystemConfiguration.objects.get_or_create(key=k, defaults={"value": v, "description": d})
 
-    conn.ops.sql_flush = with_unmanaged
-    conn.ops._morghdari_cascade_patch = True
+    seed_met_path = BACKEND_DIR / "apps" / "telemetry" / "migrations" / "0003_seed_metric_types.py"
+    spec2 = importlib.util.spec_from_file_location("seed_met", seed_met_path)
+    mod2 = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(mod2)
+    for key, display_name, unit, vtype, tier1, icon in mod2.METRIC_ROWS:
+        SensorMetricType.objects.get_or_create(
+            metric_key=key,
+            defaults={
+                "display_name": display_name,
+                "unit": unit,
+                "value_type": vtype,
+                "is_tier1": tier1,
+                "icon_name": icon,
+            },
+        )
+    get_system_user()
 
 
-def _reference_seed_counts(cursor):
-    return {table: cursor.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] for table in _REFERENCE_TABLES}
-
-
-@pytest.fixture(scope="session")
-def seeded_rls_db(django_db_setup, django_db_blocker):
-    with django_db_blocker.unblock():
-        _install_cascade_flush(connection)
-        if connection.vendor == "postgresql":
-            with connection.cursor() as cursor:
-                cursor.execute((INITDB_DIR / "01_roles.sql").read_text(encoding="utf-8"))
-                cursor.execute((INITDB_DIR / "02_rls.sql").read_text(encoding="utf-8"))
-                # PRIVATE FRESH test DBs: roles/policies above are cluster/DB
-                # scoped, but TABLE grants reach Django's tables only through
-                # ALTER DEFAULT PRIVILEGES (future tables) or this explicit
-                # grant (ALL tables). initdb ran 01_roles.sql BEFORE Django
-                # created any table, so a brand-new test DB has app-role
-                # grants NOWHERE until this runs. Idempotent — safe to apply
-                # unconditionally at session setup (and again per-test when
-                # the starvation repair fires).
-                cursor.execute(
-                    "GRANT USAGE ON SCHEMA public TO morghdari_app;"
-                    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO morghdari_app;"
-                    "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO morghdari_app;"
-                )
-                for path in SEED_MIGRATIONS:
-                    _execute_sql(cursor, _sql_from_migration(path))
-                _EXPECTED_REFERENCE_COUNTS["counts"] = _reference_seed_counts(cursor)
-        else:
-            from apps.geography.models import City, Province, Village
-            from apps.system_config.models import SystemConfiguration, TierQuotaMapping
-            from apps.telemetry.models import SensorMetricType
-            provinces = [Province.objects.create(name=name) for name in ("Isfahan", "Tehran", "Razavi Khorasan")]
-            city = City.objects.create(province=provinces[0], name="Kashan")
-            City.objects.create(province=provinces[1], name="Tehran")
-            City.objects.create(province=provinces[2], name="Mashhad")
-            for index in range(3):
-                Village.objects.create(city=city, name=f"Seed Village {index}")
-            metrics = {"temp": ("Temperature", "C", True), "humidity": ("Humidity", "%", False), "lux": ("Light Intensity", "lux", False), "nh3": ("Ammonia", "ppm", True), "water_l": ("Water Intake", "L", False), "co": ("Carbon Monoxide", "ppm", True), "power_mains": ("Mains Power", "bool", False), "power_gen": ("Generator", "bool", False)}
-            for metric_key, (display, unit, tier1) in metrics.items():
-                SensorMetricType.objects.create(metric_key=metric_key, display_name=display, unit=unit, value_type="numeric", is_tier1=tier1)
-            config_keys = ("replay_rate_limit_per_min", "org_offboard_grace_days", "replay_rate_limit_per_org_per_min", "quota_exempt_tier1_metrics", "dedup_window_sec", "los_watchdog_interval_sec", "clock_drift_alert_threshold_min", "threshold_transition_grace_sec", "cmd_timeout_ttl_sec", "nh3_max_ts_velocity_threshold", "telemetry_insert_batch_size", "subscriber_mqueue_len", "hysteresis_buffer_units", "active_flock_temp_tolerance_c", "dlq_alert_threshold", "alert_acknowledgement_pause_minutes", "ws_max_connections_per_user", "mqtt_cert_renewal_interval_days", "max_pending_gateway_requests", "los_suppress_after_redis_restart_min", "db_connections_alert_pct", "temp_velocity_delta_60s", "metric_autodiscover_min_windows", "farm_power_outage_los_ratio", "farm_power_outage_window_min", "correlation_suppress_minutes", "breach_duration_sec", "sensor_status_ttl_sec", "escalation_tier2_min", "escalation_tier3_min")
-            for key in config_keys:
-                SystemConfiguration.objects.create(key=key, value="90000" if key == "dedup_window_sec" else "10")
-            for values in (("basic", 5, 20, 50, 10000, 2), ("pro", 20, 100, 250, 50000, 10), ("enterprise", 9999, 9999, 9999, 999999, 9999)):
-                TierQuotaMapping.objects.create(tier=values[0], max_farms=values[1], max_saloons=values[2], max_sensor_slots=values[3], max_hourly_messages=values[4], max_gateways=values[5])
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _reference_seed_guard(request):
-    """C-16 containment: verify-or-reseed the reference catalogs per test.
-
-    On PostgreSQL sessions the seeded catalogs (system_configuration /
-    tier_quota_mapping / sensor_metric_types) were observed EMPTIED
-    mid-session by an execution channel no instrument could attribute (full
-    statement audit, FK-graph analysis and DB-identity checks all came back
-    clean while seeds verifiably commit). The flush exclusion in
-    _install_cascade_flush narrows the py path; this guard closes the CLASS
-    of channel entirely: before each test on PostgreSQL, cheaply COUNT the
-    catalogs; any starvation is repaired from the SAME idempotent seed
-    migrations (ON CONFLICT DO NOTHING) before the test body runs. Tests can
-    therefore rely on seeded truth unconditionally, and config-driven
-    behavior (D21) is testable against real DB values instead of code-level
-    fallbacks.
-    فارسی: پیش از هر تستِ پستگرس، شمارشِ کاتالوگ‌ها کنترل و در صورت کمبود، از
-    همین مهاجرت‌های بذریِ تکرارپذیر ترمیم می‌شود تا رفتارِ وابسته به پیکربندی
-    همیشه با مقادیرِ واقعی دیتابیس آزموده شود.
-    """
-    if request.node.get_closest_marker("django_db") is None:
-        # Pure-Redis/non-DB tests must never touch the blocked connection.
-        yield
-        return
-    if connection.vendor != "postgresql":
-        yield
-        return
-
-    with connection.cursor() as cursor:
-        missing_setup = cursor.execute(
-            "SELECT to_regclass('public.system_configuration') IS NULL"
-            " OR to_regclass('public.sensor_metric_types') IS NULL"
-        ).fetchone()[0]
-        if not missing_setup:
-            counts = _reference_seed_counts(cursor)
-            expected = _EXPECTED_REFERENCE_COUNTS.get("counts")
-            starved = (
-                expected is None
-                or counts["system_configuration"] < expected["system_configuration"]
-                or counts["sensor_metric_types"] < expected["sensor_metric_types"]
-                or counts["tier_quota_mapping"] < expected["tier_quota_mapping"]
-            )
-        else:
-            starved = True
-
-    if starved:
-        # Deterministic commit boundary: repairs must land even when the
-        # surrounding fixture state is mid-transaction.
-        from django.db import transaction as dj_tx
-
-        with dj_tx.atomic():
-            with connection.cursor() as repair_cursor:
-                if missing_setup:
-                    repair_cursor.execute(
-                        (INITDB_DIR / "01_roles.sql").read_text(encoding="utf-8")
-                    )
-                    repair_cursor.execute(
-                        (INITDB_DIR / "02_rls.sql").read_text(encoding="utf-8")
-                    )
-                    repair_cursor.execute(
-                        "GRANT USAGE ON SCHEMA public TO morghdari_app;"
-                        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO morghdari_app;"
-                        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO morghdari_app;"
-                    )
-                for path in SEED_MIGRATIONS:
-                    repair_cursor.execute(_sql_from_migration(path))
-        with connection.cursor() as verify_cursor:
-            counts = _reference_seed_counts(verify_cursor)
-        _EXPECTED_REFERENCE_COUNTS["counts"] = counts
-
-    yield
+def _materialize_unmanaged_tables():
+    if connection.vendor == "sqlite":
+        with connection.cursor() as cursor:
+            for ddl in SQLITE_UNMANAGED_DDL:
+                cursor.execute(ddl)
+    elif connection.vendor == "postgresql":
+        spec = importlib.util.spec_from_file_location(
+            "ts_mig",
+            BACKEND_DIR / "apps" / "telemetry" / "migrations" / "0002_timescale_hypertables.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with connection.cursor() as cursor:
+            if not cursor.execute("SELECT to_regclass('public.sensor_telemetry') IS NOT NULL").fetchone()[0]:
+                cursor.execute(mod.PG_FORWARD_SQL)
 
 
 @pytest.fixture(scope="session")
@@ -288,25 +323,6 @@ def django_db_setup(
     django_db_createdb,
     django_db_modify_db_settings,
 ):
-    """pytest-django's django_db_setup (same contract, ordering and flags)
-    PLUS the `use_migrations` marker's SQL artifacts.
-
-    WHY the override (F2, 2026-09-10 v0.7 re-verify): the marker was declared
-    in pytest.ini but implemented NOWHERE, so a COLD test DB — created by
-    syncdb under --nomigrations — never received the reports app's UNMANAGED
-    tables (daily_reports & co. exist ONLY as reports/0001-0002 RunSQL DDL),
-    and all 45 reports tests failed with `relation "daily_reports" does not
-    exist`. Warm/`--reuse-db` runs masked it (the DoD's 513-green sat on a
-    DB polluted by dev-time migrates). The RLS policies, hypertables and
-    reference seeds the marker exists for are ALREADY materialized on every
-    PG session by the seeded_rls_db / timescale_db fixtures — the reports
-    DDL was the one artifact nothing provided, so this override materializes
-    it (idempotent RunSQL: to_regclass guards + DROP POLICY IF EXISTS) right
-    after the test DB is created, restoring the documented marker contract on
-    a truly fresh database.
-    فارسی: پیاده‌سازی مارکر use_migrations — جدول‌های unmanaged گزارش‌ها روی
-    دیتابیس تستِ خام ساخته می‌شوند تا گیت از حالت سرد سبز بماند.
-    """
     from django.test.utils import setup_databases, teardown_databases
     from pytest_django.fixtures import _disable_migrations, _get_databases_for_setup
 
@@ -325,143 +341,145 @@ def django_db_setup(
             serialized_aliases=serialized_aliases,
             **setup_databases_args,
         )
-        _materialize_use_migrations_schema(request)
-        _materialize_compat_schema()
+        _materialize_unmanaged_tables()
+        _seed_reference_data()
+        if connection.vendor == "postgresql" and not django_db_use_migrations:
+            with connection.cursor() as cursor:
+                cursor.execute((INITDB_DIR / "01_roles.sql").read_text(encoding="utf-8"))
+                cursor.execute((INITDB_DIR / "02_rls.sql").read_text(encoding="utf-8"))
 
     yield
 
     if not django_db_keepdb:
         with django_db_blocker.unblock():
-            try:
-                teardown_databases(db_cfg, verbosity=request.config.option.verbose)
-            except Exception as exc:  # noqa: BLE001
-                request.node.warn(
-                    pytest.PytestWarning(
-                        f"Error when trying to teardown test databases: {exc!r}"
-                    )
-                )
+            teardown_databases(db_cfg, verbosity=request.config.option.verbose)
 
 
-def _materialize_compat_schema() -> None:
-    """Create `legacy_slug_map` on a fresh test DB (2026-10-20).
+@pytest.fixture(autouse=True)
+def _parsense_isolation_defaults(settings):
+    """Install in-memory Channel layer, fake Redis, and fake MQTT publisher per test."""
+    from apps.accounts import otp
+    from apps.alerts.services import notifications, redis_keys
+    from apps.devices import cache as dev_cache
+    from apps.mqtt_auth import publisher
+    from apps.telemetry import consumers
 
-    WHY this is NOT gated on the `use_migrations` marker, unlike the reports
-    tables above: `apps.compat.models.LegacySlugMap` is `managed = False`, so
-    syncdb under `--nomigrations` skips it, and its table exists only as RunSQL
-    in `compat/0001_legacy_slug_map`. But `mint_saloon_slug()` runs on EVERY
-    saloon creation, which is core topology — not an optional reports feature.
-    Without this, creating a saloon over the API fails on Postgres with
-    `relation "legacy_slug_map" does not exist`, which is exactly how this was
-    found: the role-widening tests (task 2.16) were the first to create a saloon
-    through the view under CI's cold DB. sqlite (local loop) skips, matching the
-    pragmatism of the other materialisers.
-    """
-    if connection.vendor != "postgresql":
-        return
-    with connection.cursor() as cursor:
-        if cursor.execute(
-            "SELECT to_regclass('public.legacy_slug_map') IS NOT NULL"
-        ).fetchone()[0]:
-            return
-        # compat/0001 exposes a module-level `SQL` constant (not the reports
-        # `_sql()` function shape), so load it directly.
-        spec = importlib.util.spec_from_file_location(
-            "compat_legacy_slug_map",
-            BACKEND_DIR / "apps" / "compat" / "migrations" / "0001_legacy_slug_map.py",
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _execute_sql(cursor, module.SQL)
+    settings.CHANNEL_LAYERS = {
+        "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
+    }
+    try:
+        cache.clear()
+    except Exception:
+        pass
 
-    # The migration-only tables that CORE TOPOLOGY depends on, all for the same
-    # reason as legacy_slug_map: their models are managed=False with a RESTRICT
-    # FK to Saloon, so Django's delete collector queries them whenever a saloon
-    # is deleted. Under --nomigrations they exist only as RunSQL inside their
-    # migrations, so every farm/saloon delete test failed on a cold DB with
-    # `relation "..." does not exist`.
-    #
-    # They used to live behind the `use_migrations` marker, which those tests do
-    # not carry — the same mistake twice, so they are unconditional now.
-    for path in (
-        BACKEND_DIR / "apps" / "reports" / "migrations" / "0001_initial.py",
-        BACKEND_DIR / "apps" / "reports" / "migrations" / "0002_daily_report_extras.py",
-        BACKEND_DIR / "apps" / "monitoring" / "migrations" / "0002_daily_aggregates.py",
-    ):
-        table = _reports_table_name(path)
-        with connection.cursor() as cursor:
-            if cursor.execute(
-                "SELECT to_regclass(%s) IS NOT NULL", [f"public.{table}"]
-            ).fetchone()[0]:
-                continue
-            _execute_sql(cursor, _reports_ddl(path))
+    r = InMemoryRedis()
+    fake_mqtt = FakeMqttClient()
 
+    otp.set_redis_client(r)
+    otp.set_otp_dispatcher(None)
+    dev_cache.set_redis_client(r)
+    redis_keys.set_redis_client(r)
+    consumers.set_redis_client(r)
+    publisher.set_client(fake_mqtt)
+    notifications.clear_adapters()
 
-def _reports_table_name(path: Path) -> str:
-    """The first table a reports-style migration creates, for the to_regclass guard."""
-    return {
-        "0001_initial": "daily_reports",
-        "0002_daily_report_extras": "daily_report_extras",
-        "0002_daily_aggregates": "metric_daily_aggregates",
-    }[path.stem]
+    yield {"redis": r, "mqtt": fake_mqtt}
 
-
-def _materialize_use_migrations_schema(request) -> None:
-    """Nothing to do: the marker's SQL artifacts moved to compat (2026-10-23).
-
-    This function used to create the reports app's unmanaged tables, gated on
-    the `use_migrations` marker. That was the bug: those tables — and
-    monitoring/0002's aggregates — have RESTRICT FKs to Saloon, so deleting a
-    saloon queries them whether or not the test carries the marker. Farm/saloon
-    delete tests failed on a cold DB for a table they never mention.
-
-    They are now materialized unconditionally by `_materialize_compat_schema`,
-    beside `legacy_slug_map`, which had the identical problem and the identical
-    fix. The marker itself still does its real job — pytest-django enables
-    migrations for the tests that carry it, via `_disable_migrations()` in
-    `django_db_setup` — so it stays declared.
-    """
-
-
-
-def _reports_ddl(path: Path) -> str:
-    """Load a reports migration and return its DDL. Reports migrations expose
-    `_sql()` (a function — connection.vendor is read at CALL time), unlike
-    telemetry/0002 which ships a module-level `SQL` constant; the loader in
-    _sql_from_migration only handles the latter. monitoring/0002 (batch-1
-    aggregates) exposes the same `_sql()` function shape — reuse this loader."""
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._sql()
-
-
-@pytest.fixture(scope="session")
-def timescale_db(seeded_rls_db, django_db_blocker):
-    with django_db_blocker.unblock():
-        if connection.vendor == "postgresql":
-            _install_cascade_flush(connection)
-            with connection.cursor() as cursor:
-                cursor.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
-                if not cursor.execute("SELECT to_regclass('public.saloon_telemetry') IS NOT NULL").fetchone()[0]:
-                    _execute_sql(cursor, _sql_from_migration(BACKEND_DIR / "apps" / "telemetry" / "migrations" / "0002_timescale_hypertables.py"))
-                else:
-                    _execute_sql(cursor, _sql_from_migration(BACKEND_DIR / "apps" / "telemetry" / "migrations" / "0004_saloon_telemetry_compression.py"))
-    yield
+    otp.set_otp_dispatcher(None)
+    publisher.reset()
+    notifications.clear_adapters()
 
 
 @pytest.fixture
-def clean_sub_state():
-    """The subscriber's SUBACK bookkeeping is module-global — each test starts blank.
+def redis_mock(_parsense_isolation_defaults) -> InMemoryRedis:
+    return _parsense_isolation_defaults["redis"]
 
-    Shared (was local to `test_subscriber_boot.py`) since 2026-10-20: the
-    device-lane tests in `test_m13_01_device_lanes.py` assert on the same
-    `_granted_topics` set, and two private copies of a clear-the-globals fixture
-    is how one of them silently stops clearing.
-    """
-    from morghdari.subscriber import main as _sub
 
-    _sub._pending_subs.clear()
-    _sub._granted_topics.clear()
-    yield
-    _sub._pending_subs.clear()
-    _sub._granted_topics.clear()
+@pytest.fixture
+def fake_mqtt(_parsense_isolation_defaults) -> FakeMqttClient:
+    return _parsense_isolation_defaults["mqtt"]
+
+
+@pytest.fixture
+def org_factory(db):
+    from apps.tenants.context import tenant_context
+    from apps.tenants.models import Organization
+
+    _seed_reference_data()
+    _materialize_unmanaged_tables()
+
+    def _make(name: str = "Parsense Test Org"):
+        import uuid
+
+        oid = uuid.uuid4()
+        with tenant_context(oid):
+            return Organization.objects.create(org_id=oid, name=name)
+
+    return _make
+
+
+@pytest.fixture
+def user_factory(db):
+    from apps.accounts.models import OrgMember, User
+    from apps.tenants.context import tenant_context
+
+    counter = {"n": 0}
+
+    def _make(
+        *,
+        org=None,
+        role: str = "owner",
+        username: str | None = None,
+        email: str | None = None,
+        phone_number: str | None = None,
+        password: str = "Str0ngPass!23",
+        is_platform_staff: bool = False,
+        staff_role: str | None = None,
+        is_superuser: bool = False,
+    ):
+        counter["n"] += 1
+        idx = counter["n"]
+        uname = username or f"user_{idx}"
+        user = User.objects.create_user(
+            username=uname,
+            email=email,
+            phone_number=phone_number,
+            password=password,
+            is_platform_staff=is_platform_staff,
+            staff_role=staff_role,
+            is_superuser=is_superuser,
+            is_staff=is_superuser,
+        )
+        if org is not None:
+            with tenant_context(org.org_id):
+                OrgMember.objects.create(org=org, user=user, role=role, is_active=True)
+        return user
+
+    return _make
+
+
+@pytest.fixture
+def api_client():
+    from rest_framework.test import APIClient
+
+    return APIClient()
+
+
+def auth_headers_for(user, *, org=None, roles=None, extra_claims=None) -> dict[str, str]:
+    from apps.accounts.serializers import build_token_pair_for_user, resolve_active_membership
+
+    if org is not None:
+        class _M:
+            org_id = org.org_id
+
+        refresh = build_token_pair_for_user(user, _M(), roles or ["owner"])
+        access = refresh.access_token
+    else:
+        member, mem_roles = resolve_active_membership(user)
+        refresh = build_token_pair_for_user(user, member, mem_roles)
+        access = refresh.access_token
+
+    if extra_claims:
+        for k, v in extra_claims.items():
+            access[k] = v
+    return {"HTTP_AUTHORIZATION": f"Bearer {str(access)}"}

@@ -3,7 +3,7 @@
 فارسی: ورودی ASGI؛ هم HTTP و هم WebSocket را سرو می‌کند.
 Channels' ProtocolTypeRouter is the single dispatcher: http → the Django ASGI
 app (middleware, GUC, everything as before), websocket → config/routing.py
-(the saloon telemetry consumer since M6-06). Daphne is started against this
+(Parsense slot telemetry and org alert consumers). Daphne is started against this
 app in the production compose (`daphne -b 0.0.0.0 -p 8000 config.asgi:application`).
 """
 

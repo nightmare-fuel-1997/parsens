@@ -11,10 +11,10 @@
 #   5. celery worker + beat — drains the MQTT streams into Postgres
 #   6. MQTT subscriber (demo-subscriber-01, demo-sub/devpass) — stream ingress
 #
-# No seeder ships in this repo any more: the farm/saloon topology is created by
+# No seeder ships in this repo any more: the group/slot topology is created by
 # the operator and handed to broker provisioning + the simulator as a manifest.
-# Since contract v1.7.2 that means the REAL API — `POST /api/v1/farms/` (owner),
-# `POST /api/v1/farms/{id}/saloons/` and `POST /api/v1/saloons/{id}/positions/`
+# Since contract v1.7.2 that means the REAL API — `POST /api/v1/groups/` (owner),
+# `POST /api/v1/slots/` and `installer binding`
 # (manager+) — not the Django admin, which has no model registrations at all.
 # Without --manifest the stack still starts (broker + backend + celery +
 # subscriber) and skips steps 2 and 4.
@@ -146,7 +146,7 @@ fi
 # Per-farm simulator users (may publish ONLY their own farm's topics) plus
 # the subscribe-only subscriber user — idempotent, and run on EVERY start so
 # a recreated container is re-secured automatically. Needs a manifest to know
-# which farms exist, so it is skipped when none is supplied.
+# which units exist, so it is skipped when none is supplied.
 if [ -n "$MANIFEST" ]; then
   log "provisioning EMQX authn + topic ACLs (per-farm sim users, subscriber)"
   (cd "$BACKEND" && "$PY" "$ROOT/scripts/emqx_provision.py" --manifest "$MANIFEST")

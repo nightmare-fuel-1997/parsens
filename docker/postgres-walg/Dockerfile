@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # =============================================================================
-# morghdari/postgres-walg — TimescaleDB + wal-g continuous WAL archiving (M8-01)
+# parsense/postgres-walg — TimescaleDB + wal-g continuous WAL archiving
 #
 # Adds to the pinned timescale image:
 #   1. the wal-g binary (Postgres build, pinned release);
@@ -26,7 +26,7 @@
 # PGDATA/postgresql.auto.conf under PGDATA; this image changes none of that.
 #
 # Rehearsal (laptop): the rehearsal compose override adds `build: ./docker/postgres-walg`
-# (no registry on the laptop). VPS: push ghcr.io/morghdari/postgres-walg:<tag>.
+# (no registry on the laptop). VPS: push ghcr.io/parsense/postgres-walg:<tag>.
 # =============================================================================
 
 FROM timescale/timescaledb:2.29.2-pg16

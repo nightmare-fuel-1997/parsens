@@ -5,7 +5,7 @@
 #
 # WHY THIS SCRIPT EXISTS (2026-10-24, restore drill):
 #   The obvious command — `pg_restore -d <db> dump` — restores this database
-#   *approximately*. saloon_telemetry and metric_hourly_aggregates are Timescale
+#   *approximately*. sensor_telemetry and metric_hourly_aggregates are Timescale
 #   hypertables; restoring them without the Timescale hooks leaves the chunk
 #   constraints unapplied and exits 1 with ~27 errors of the form
 #   "ONLY option not supported on hypertable operations". Data lands, the
@@ -122,7 +122,7 @@ docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d "$TARGET" -tA -F'=' <<'SQL'
 SELECT 'organizations', count(*) FROM organizations
 UNION ALL SELECT 'gateway_slots', count(*) FROM gateway_slots
 UNION ALL SELECT 'mqtt_device_credentials', count(*) FROM mqtt_device_credentials
-UNION ALL SELECT 'saloon_telemetry', count(*) FROM saloon_telemetry
+UNION ALL SELECT 'sensor_telemetry', count(*) FROM sensor_telemetry
 UNION ALL SELECT 'metric_hourly_aggregates', count(*) FROM metric_hourly_aggregates
 UNION ALL SELECT 'alert_instances', count(*) FROM alert_instances
 UNION ALL SELECT 'gateway_commands', count(*) FROM gateway_commands
@@ -136,7 +136,7 @@ CHUNKS=$(docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d "$TARGET" -tAc \
 
 echo "  hypertables=$HYPER chunks=$CHUNKS"
 if [[ "$HYPER" -lt 2 ]]; then
-  echo "!! expected 2 hypertables (saloon_telemetry, metric_hourly_aggregates), found $HYPER" >&2
+  echo "!! expected 2 hypertables (sensor_telemetry, metric_hourly_aggregates), found $HYPER" >&2
   echo "!! this restore is NOT trustworthy" >&2
   exit 1
 fi

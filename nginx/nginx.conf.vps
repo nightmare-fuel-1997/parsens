@@ -2,17 +2,17 @@
 # nginx.conf.vps -- the DEPLOYED VPS variant of nginx/nginx.conf.
 #
 # Why this file exists: nginx/nginx.conf ships as a template whose server_name is
-# a placeholder (api.morghdari.com) so the repo stays host-agnostic, while the VPS
+# a placeholder (api.parsense.local) so the repo stays host-agnostic, while the VPS
 # must answer for its real public domain. Keeping the production value here means
 # it lives in version control instead of only on the server.
 #
-# Deployed as /etc/nginx/nginx.conf inside the morghdari-nginx container
+# Deployed as /etc/nginx/nginx.conf inside the parsense-nginx container
 # (docker-compose.prod.yml mounts nginx/nginx.conf; on the VPS that mount is this
 # file). Do NOT overwrite the template with this file -- they serve different jobs.
 #
-# server_name: farmplus.romaksystem.com mqtt.farmplus.romaksystem.com
+# server_name: parsense.local mqtt.parsense.local
 # =============================================================================
-# Morghdari nginx — canonical production config (Audit AU-fix 2026-08-16).
+# Parsense nginx — canonical production config (Audit AU-fix 2026-08-16).
 # Mounted read-only at /etc/nginx/nginx.conf by docker-compose.prod.yml (nginx service).
 # Byte-identical port of the docs-repo nginx/nginx.conf (Deployment Guide §2.1).
 
@@ -94,9 +94,8 @@ http {
     server {
         listen 443 ssl;
         http2 on;
-        # 2026-09-17: production domains for VPS 82.115.17.252. mqtt.* serves
-        # no HTTP; listed so SNI intent stays explicit.
-        server_name farmplus.romaksystem.com mqtt.farmplus.romaksystem.com;
+        # Replace placeholder domains with TLS domain names before issuing certs.
+        server_name parsense.local mqtt.parsense.local;
 
         ssl_certificate     /etc/nginx/certs/fullchain.pem;
         ssl_certificate_key /etc/nginx/certs/privkey.pem;
