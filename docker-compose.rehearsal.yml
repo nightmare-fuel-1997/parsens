@@ -1,0 +1,47 @@
+# Local rehearsal override for Parsense v1.0
+
+services:
+  daphne:
+    build: ./backend
+  subscriber-01:
+    build: ./backend
+  subscriber-02:
+    build: ./backend
+  celery-worker:
+    build: ./backend
+  celery-beat:
+    build: ./backend
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  postgres:
+    build: ./docker/postgres-walg
+    environment:
+      WALG_S3_PREFIX: "s3://parsense-wal/"
+      AWS_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-minioadmin}"
+      AWS_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      AWS_REGION: "auto"
+      AWS_ENDPOINT: "http://minio:9000"
+      AWS_S3_FORCE_PATH_STYLE: "true"
+      PGUSER: "${POSTGRES_ADMIN_USER}"
+      PGHOST: "/var/run/postgresql"
+      PGDATABASE: "${DATABASE_NAME}"
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: parsense-minio
+    mem_limit: 512m
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+    volumes:
+      - minio_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    restart: always
+
+volumes:
+  minio_data:

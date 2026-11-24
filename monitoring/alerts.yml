@@ -1,0 +1,78 @@
+# Prometheus alerting rules — Parsense v1.0
+
+groups:
+  - name: parsense-critical
+    rules:
+      - alert: TelemetryPipelineDown
+        expr: sum(rate(telemetry_ingested_total[5m])) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Telemetry pipeline down — no ingestion for 5m"
+          runbook_url: "Check parsense-subscriber + Redis + Celery"
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis unreachable (redis_exporter)"
+          runbook_url: "Restart Redis container; check AOF recovery"
+
+      - alert: SubscriberTierDegraded
+        expr: count(subscriber_up == 1) < 2 or absent(subscriber_up)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Subscriber tier degraded — fewer than 2 instances up"
+          runbook_url: "Check parsense-subscriber containers + EMQX shared subscriptions"
+
+      - alert: EmqxQueueDropped
+        expr: sum(increase(emqx_client_queue_dropped_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "EMQX mqueue overflow — messages dropped"
+          runbook_url: "Raise max_mqueue_len + inspect subscriber throughput"
+
+      - alert: DlqSpike
+        expr: sum(telemetry_dead_letter_depth) > 100
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DLQ spike — >100 dead-lettered messages"
+          runbook_url: "XRANGE telemetry:dead_letter - + count 5; check firmware packet size or schema"
+
+  - name: parsense-warning
+    rules:
+      - alert: BeatHeartbeatStale
+        expr: time() - max(celery_beat_heartbeat_timestamp_seconds) > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Celery beat heartbeat stale — last tick > 5 min ago"
+          runbook_url: "Check parsense-celery-beat container"
+
+  - name: parsense-availability-burn
+    rules:
+      - alert: AvailabilityBudgetFastBurn
+        expr: avg_over_time(probe_success[1h]) < 0.99
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Availability error-budget fast burn — prober failure rate > 1% over 1h"
+          runbook_url: "Check daphne + nginx health"
+      - alert: AvailabilitySlowBurn
+        expr: avg_over_time(probe_success[6h]) < 0.998
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Availability error-budget slow burn — prober failure rate > 0.2% over 6h"
+          runbook_url: "Investigate intermittent availability drops"

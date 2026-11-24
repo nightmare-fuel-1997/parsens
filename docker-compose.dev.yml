@@ -1,0 +1,63 @@
+# Development Docker Compose — Dependencies Only (Parsense v1.0)
+version: "3.8"
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.29.2-pg16
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: parsense_dev
+      POSTGRES_USER: parsense_dev
+      POSTGRES_PASSWORD: dev_password_only
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parsense_dev -d parsense_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --appendfsync everysec --requirepass dev_redis_password
+    volumes:
+      - redis_dev_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "dev_redis_password", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  emqx:
+    image: emqx:5.5.1
+    ports:
+      - "1883:1883"
+      - "8883:8883"
+      - "18083:18083"
+    environment:
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: "dev_password"
+      EMQX_DASHBOARD__LISTENERS__HTTP__AUTH_TYPE: "basic"
+      EMQX_AUTHENTICATION__1__MECHANISM: "password_based"
+      EMQX_AUTHENTICATION__1__BACKEND: "built_in_database"
+      EMQX_AUTHORIZATION__NO_MATCH: "deny"
+      EMQX_API_KEY__BOOTSTRAP_FILE: "/opt/emqx/etc/api_keys"
+      EMQX_ZONE__DEFAULT__MQTT__MIN_PROTOCOL_VERSION: "3"
+      EMQX_ZONE__DEFAULT__MQTT__MAX_PROTOCOL_VERSION: "4"
+      EMQX_MQTT__MAX_PACKET_SIZE: "2KB"
+    volumes:
+      - emqx_dev_data:/opt/emqx/data
+      - ./scripts/emqx-api-keys.txt:/opt/emqx/etc/api_keys:ro
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_dev_data:
+  redis_dev_data:
+  emqx_dev_data:

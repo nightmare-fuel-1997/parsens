@@ -1,0 +1,279 @@
+# Parsense v1.0 production stack — single image, four runtime commands
+
+services:
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: parsense-nginx
+    mem_limit: 128m
+    stop_grace_period: 10s
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+      - ./certbot-www:/var/www/certbot
+      - static_volume:/static
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - daphne
+    restart: always
+
+  emqx:
+    image: emqx:5.5.1
+    container_name: parsense-emqx
+    mem_limit: 1g
+    stop_grace_period: 60s
+    ports:
+      - "8883:8883"
+      # Year 1: STM32 + 4G sensor packs connect over :1883 (controllable via EMQX_TCP_BIND)
+      - "${EMQX_TCP_BIND:-0.0.0.0}:1883:1883"
+      - "127.0.0.1:18083:18083"
+    environment:
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: "${EMQX_DASHBOARD_PASSWORD}"
+      EMQX_NODE__COOKIE: "${EMQX_NODE__COOKIE}"
+      DATABASE_HOST: "postgres"
+      DATABASE_NAME: "${DATABASE_NAME}"
+      EMQX_DB_USER: "${EMQX_DB_USER}"
+      EMQX_DB_PASSWORD: "${EMQX_DB_PASSWORD}"
+      EMQX_AUTHENTICATION__1__SERVER: "postgres:5432"
+      EMQX_AUTHENTICATION__1__DATABASE: "${DATABASE_NAME}"
+      EMQX_AUTHENTICATION__1__USERNAME: "${EMQX_DB_USER}"
+      EMQX_AUTHENTICATION__1__PASSWORD: "${EMQX_DB_PASSWORD}"
+      EMQX_AUTHORIZATION__SOURCES__1__SERVER: "postgres:5432"
+      EMQX_AUTHORIZATION__SOURCES__1__DATABASE: "${DATABASE_NAME}"
+      EMQX_AUTHORIZATION__SOURCES__1__USERNAME: "${EMQX_DB_USER}"
+      EMQX_AUTHORIZATION__SOURCES__1__PASSWORD: "${EMQX_DB_PASSWORD}"
+    volumes:
+      - emqx_data:/opt/emqx/data
+      - ./certs:/opt/emqx/certs:ro
+      - ./emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "emqx ctl status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - postgres
+    restart: always
+
+  redis:
+    image: redis:7-alpine
+    container_name: parsense-redis
+    mem_limit: 2g
+    stop_grace_period: 30s
+    command: redis-server /usr/local/etc/redis/redis.conf --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+    volumes:
+      - redis_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep -q PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: always
+
+  postgres:
+    image: ghcr.io/parsense/postgres-walg:${POSTGRES_IMAGE_TAG:-vps-05}
+    container_name: parsense-postgres
+    mem_limit: 1200m
+    stop_grace_period: 120s
+    environment:
+      POSTGRES_DB: "${DATABASE_NAME}"
+      POSTGRES_USER: "${POSTGRES_ADMIN_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_ADMIN_PASSWORD}"
+      WALG_S3_PREFIX: "${WALG_S3_PREFIX:-}"
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      AWS_REGION: "${AWS_REGION:-auto}"
+      AWS_ENDPOINT: "${AWS_ENDPOINT:-}"
+      AWS_S3_FORCE_PATH_STYLE: "${AWS_S3_FORCE_PATH_STYLE:-false}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - /backups/parsense:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: always
+
+  daphne:
+    image: ghcr.io/parsense/backend:${PARSENSE_TAG:-vps-01}
+    container_name: parsense-daphne
+    mem_limit: 1g
+    stop_grace_period: 30s
+    command: daphne -b 0.0.0.0 -p 8000 config.asgi:application
+    environment:
+      DJANGO_SETTINGS_MODULE: "config.settings.production"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
+      DJANGO_DEBUG: "${DJANGO_DEBUG:-False}"
+      DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      EMQX_HOST: "emqx"
+      EMQX_API_URL: "http://emqx:18083"
+      EMQX_API_USER: "admin"
+      EMQX_API_PASSWORD: "${EMQX_DASHBOARD_PASSWORD}"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
+    volumes:
+      - static_volume:/app/static
+      - media_volume:/app/media
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('127.0.0.1',8000),4); s.sendall(b'GET /api/v1/health/ HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n'); assert s.recv(64).startswith(b'HTTP/')\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - postgres
+      - redis
+    restart: always
+
+  subscriber-01:
+    image: ghcr.io/parsense/backend:${PARSENSE_TAG:-vps-01}
+    container_name: parsense-subscriber-01
+    mem_limit: 512m
+    stop_grace_period: 30s
+    command: python -m parsense.subscriber
+    environment:
+      SUBSCRIBER_CLIENT_ID: "subscriber-01"
+      MQTT_HOST: "emqx"
+      MQTT_PORT: "8883"
+      MQTT_USERNAME: "${SUBSCRIBER_USERNAME}"
+      MQTT_PASSWORD: "${SUBSCRIBER_PASSWORD}"
+      MQTT_TLS: "1"
+      MQTT_TLS_CA: "/app/certs/ca.crt"
+      MQTT_TLS_INSECURE: "1"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      DJANGO_SETTINGS_MODULE: "config.settings.production"
+      DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
+    volumes:
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import glob; assert any(b'parsense.subscriber' in open(f'{p}/cmdline','rb').read() for p in glob.glob('/proc/[0-9]*'))\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - emqx
+      - redis
+    restart: always
+
+  subscriber-02:
+    image: ghcr.io/parsense/backend:${PARSENSE_TAG:-vps-01}
+    container_name: parsense-subscriber-02
+    mem_limit: 512m
+    stop_grace_period: 30s
+    command: python -m parsense.subscriber
+    environment:
+      SUBSCRIBER_CLIENT_ID: "subscriber-02"
+      MQTT_HOST: "emqx"
+      MQTT_PORT: "8883"
+      MQTT_USERNAME: "${SUBSCRIBER_USERNAME_2}"
+      MQTT_PASSWORD: "${SUBSCRIBER_PASSWORD_2}"
+      MQTT_TLS: "1"
+      MQTT_TLS_CA: "/app/certs/ca.crt"
+      MQTT_TLS_INSECURE: "1"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      DJANGO_SETTINGS_MODULE: "config.settings.production"
+      DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
+    volumes:
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import glob; assert any(b'parsense.subscriber' in open(f'{p}/cmdline','rb').read() for p in glob.glob('/proc/[0-9]*'))\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - emqx
+      - redis
+    restart: always
+
+  celery-worker:
+    image: ghcr.io/parsense/backend:${PARSENSE_TAG:-vps-01}
+    container_name: parsense-celery-worker
+    mem_limit: 2g
+    stop_grace_period: 60s
+    command: celery -A config worker -l info --concurrency=2 -Q celery,telemetry_realtime,alerts,provisioning,audit,notifications
+    environment:
+      DJANGO_SETTINGS_MODULE: "config.settings.production"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
+      DJANGO_DEBUG: "${DJANGO_DEBUG:-False}"
+      DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
+      CELERY_CONSUMER_ID: "$${HOSTNAME}-worker"
+      MQTT_HOST: "emqx"
+      MQTT_PORT: "8883"
+      MQTT_TLS: "1"
+      MQTT_TLS_CA: "/app/certs/ca.crt"
+      MQTT_TLS_INSECURE: "1"
+      PUBLISHER_USERNAME: "${PUBLISHER_USERNAME}"
+      PUBLISHER_PASSWORD: "${PUBLISHER_PASSWORD}"
+      PUBLISHER_CLIENT_ID: "django-backend"
+      MQTT_PUBLIC_HOST: "${MQTT_PUBLIC_HOST:-mqtt.parsense.local}"
+      MQTT_PUBLIC_PORT: "${MQTT_PUBLIC_PORT:-1883}"
+    volumes:
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping --timeout=10 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      - postgres
+      - redis
+    restart: always
+
+  celery-beat:
+    image: ghcr.io/parsense/backend:${PARSENSE_TAG:-vps-01}
+    container_name: parsense-celery-beat
+    mem_limit: 256m
+    stop_grace_period: 30s
+    command: celery -A config beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    environment:
+      DJANGO_SETTINGS_MODULE: "config.settings.production"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
+      DJANGO_DEBUG: "${DJANGO_DEBUG:-False}"
+      DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import glob; assert any(b'celery' in open(f'{p}/cmdline','rb').read() and b'beat' in open(f'{p}/cmdline','rb').read() for p in glob.glob('/proc/[0-9]*'))\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - postgres
+      - redis
+    restart: always
+
+volumes:
+  postgres_data:
+  redis_data:
+  emqx_data:
+  static_volume:
+  media_volume:

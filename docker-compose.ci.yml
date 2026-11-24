@@ -1,0 +1,164 @@
+# =============================================================================
+# CI Compose — Parsense v1.0 isolated acceptance gates
+#   docker compose -f docker-compose.ci.yml -p parsense_ci run --rm --build test
+#   docker compose -f docker-compose.ci.yml -p parsense_ci run --rm --build migrate-gate
+#   docker compose -f docker-compose.ci.yml -p parsense_ci run --rm --build e2e-bootstrap
+#   docker compose -f docker-compose.ci.yml -p parsense_ci run --rm image-scan
+# =============================================================================
+
+version: "3.8"
+
+volumes:
+  parsense_trivy_cache:
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.29.2-pg16
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      POSTGRES_DB: parsense_test
+      POSTGRES_USER: parsense_test
+      POSTGRES_PASSWORD: ci_password_only
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parsense_test -d parsense_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    mem_limit: 192m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  emqx:
+    image: emqx:5.5.1
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: "dev_password"
+      EMQX_DASHBOARD__LISTENERS__HTTP__AUTH_TYPE: "basic"
+      EMQX_AUTHENTICATION__1__MECHANISM: "password_based"
+      EMQX_AUTHENTICATION__1__BACKEND: "built_in_database"
+      EMQX_AUTHORIZATION__NO_MATCH: "deny"
+      EMQX_API_KEY__BOOTSTRAP_FILE: "/opt/emqx/etc/api_keys"
+      EMQX_ZONE__DEFAULT__MQTT__MIN_PROTOCOL_VERSION: "3"
+      EMQX_ZONE__DEFAULT__MQTT__MAX_PROTOCOL_VERSION: "4"
+      EMQX_MQTT__MAX_PACKET_SIZE: "2KB"
+    volumes:
+      - ./scripts/emqx-api-keys.txt:/opt/emqx/etc/api_keys:ro
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  test:
+    build:
+      context: ./backend
+      target: test
+    mem_limit: 1536m
+    cpus: 1.8
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://parsense_test:ci_password_only@postgres:5432/parsense_test
+      REDIS_URL: redis://redis:6379
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      PARSENSE_INITDB_DIR: /initdb
+    image: parsense-test:ci
+    volumes:
+      - ./initdb:/initdb:ro
+      - ./monitoring:/monitoring:ro
+      - ./emqx:/emqx:ro
+      - ./docker-compose.prod.yml:/docker-compose.prod.yml:ro
+      - ./simulator:/simulator:ro
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        timeout 1800 pytest --cov=apps --cov=parsense --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=80
+        python scripts/check_module_coverage.py
+
+  e2e-bootstrap:
+    build:
+      context: ./backend
+      target: test
+    mem_limit: 1024m
+    cpus: 1.5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      emqx:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://parsense_test:ci_password_only@postgres:5432/parsense_test
+      REDIS_URL: redis://redis:6379
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      PARSENSE_INITDB_DIR: /initdb
+      MQTT_BOOTSTRAP_HOST: emqx
+      MQTT_BOOTSTRAP_PORT: "1883"
+      MQTT_BOOTSTRAP_TLS: "0"
+      MQTT_HOST: emqx
+      MQTT_PORT: "1883"
+      MQTT_TLS: "0"
+      EMQX_API_URL: http://emqx:18083
+      EMQX_API_USER: demo-admin
+      EMQX_API_PASS: dev_password
+    image: parsense-test:e2e
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./initdb:/initdb:ro
+      - ./simulator:/simulator:ro
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        python /scripts/emqx_provision.py --base-url http://emqx:18083
+        pytest tests/test_mqtt_protocol_and_1500b_budget.py tests/test_simulator_twin.py -v --create-db --no-cov -p no:cacheprovider
+
+  migrate-gate:
+    build:
+      context: ./backend
+      target: test
+    mem_limit: 768m
+    cpus: 1.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://parsense_test:ci_password_only@postgres:5432/parsense_test
+      POSTGRES_DB: parsense_test
+    volumes:
+      - ./initdb:/initdb:ro
+    command: python scripts/migrate_gate.py
+
+  image-scan:
+    image: aquasec/trivy:0.55.2
+    mem_limit: 1024m
+    cpus: 1.0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - parsense_trivy_cache:/root/.cache/trivy
+    command:
+      - image
+      - --exit-code
+      - "1"
+      - --severity
+      - CRITICAL,HIGH
+      - --ignore-unfixed
+      - parsense-test:ci

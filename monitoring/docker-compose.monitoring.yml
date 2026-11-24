@@ -1,0 +1,114 @@
+# Monitoring stack — Parsense v1.0 (isolated network parsense_default)
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: parsense-prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    restart: always
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: parsense-grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    restart: always
+
+  loki:
+    image: grafana/loki:3.1.0
+    container_name: parsense-loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki_data:/loki
+    restart: always
+
+  promtail:
+    image: grafana/promtail:3.1.0
+    container_name: parsense-promtail
+    volumes:
+      - ./promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    restart: always
+
+  flower:
+    image: mher/flower:2.0
+    container_name: parsense-flower
+    ports:
+      - "127.0.0.1:5555:5555"
+    command: >
+      celery --broker=redis://:${REDIS_PASSWORD}@redis:6379/0
+      flower --port=5555
+    restart: always
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: parsense-cadvisor
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    privileged: true
+    restart: always
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.61.0
+    container_name: parsense-redis-exporter
+    environment:
+      REDIS_ADDR: "redis://redis:6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+    restart: always
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: parsense-postgres-exporter
+    environment:
+      DATA_SOURCE_NAME: "postgresql://parsense_exporter:${POSTGRES_EXPORTER_PASSWORD}@postgres:5432/${DATABASE_NAME}?sslmode=disable"
+    restart: always
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: parsense-blackbox-1
+    command:
+      - "--config.file=/etc/blackbox_exporter/config.yml"
+    extra_hosts:
+      - "api.parsense.local:host-gateway"
+    volumes:
+      - ./blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    restart: always
+
+  blackbox-exporter-2:
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: parsense-blackbox-2
+    command:
+      - "--config.file=/etc/blackbox_exporter/config.yml"
+    volumes:
+      - ./blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    restart: always
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  loki_data:
+
+networks:
+  default:
+    name: parsense_default
+    external: true

@@ -1,0 +1,131 @@
+# Production broker profile rehearsal for Parsense v1.0
+#   docker compose -f docker-compose.broker-prod.yml -p parsense_bp up --abort-on-container-exit --exit-code-from e2e
+
+services:
+  pg:
+    image: timescale/timescaledb:2.29.2-pg16
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-parsense_test}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-parsense_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-admin_pw}
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-parsense_admin} -d ${DATABASE_NAME:-parsense_test}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+
+  pg-roles:
+    image: postgres:16-alpine
+    depends_on:
+      pg:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:-admin_pw}
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        psql -h pg -U ${POSTGRES_ADMIN_USER:-parsense_admin}
+        -d ${DATABASE_NAME:-parsense_test} -v ON_ERROR_STOP=1
+        -c "ALTER ROLE emqx_auth PASSWORD '${EMQX_DB_PASSWORD:-emqx_pw}';"
+        -c "ALTER ROLE parsense_app PASSWORD '${DATABASE_PASSWORD:-app_pw}';"
+    restart: "no"
+
+  migrate:
+    image: parsense-test:ci
+    depends_on:
+      pg-roles:
+        condition: service_completed_successfully
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.production
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-rehearsal-only-not-a-secret}
+      DJANGO_ALLOWED_HOSTS: "*"
+      DATABASE_URL: postgres://${POSTGRES_ADMIN_USER:-parsense_admin}:${POSTGRES_ADMIN_PASSWORD:-admin_pw}@pg:5432/${DATABASE_NAME:-parsense_test}
+      REDIS_URL: redis://localhost:6379/1
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    restart: "no"
+
+  rls:
+    image: timescale/timescaledb:2.29.2-pg16
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:-admin_pw}
+    volumes:
+      - ./initdb:/initdb:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        psql -h pg -U ${POSTGRES_ADMIN_USER:-parsense_admin}
+        -d ${DATABASE_NAME:-parsense_test} -v ON_ERROR_STOP=1
+        -f /initdb/01_roles.sql &&
+        psql -h pg -U ${POSTGRES_ADMIN_USER:-parsense_admin}
+        -d ${DATABASE_NAME:-parsense_test} -v ON_ERROR_STOP=1
+        -f /initdb/02_rls.sql
+    restart: "no"
+
+  emqx:
+    image: emqx:5.5.1
+    depends_on:
+      rls:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_HOST: pg
+      DATABASE_NAME: ${DATABASE_NAME:-parsense_test}
+      EMQX_DB_USER: emqx_auth
+      EMQX_DB_PASSWORD: ${EMQX_DB_PASSWORD:-emqx_pw}
+      EMQX_AUTHENTICATION__1__SERVER: "pg:5432"
+      EMQX_AUTHENTICATION__1__DATABASE: ${DATABASE_NAME:-parsense_test}
+      EMQX_AUTHENTICATION__1__USERNAME: emqx_auth
+      EMQX_AUTHENTICATION__1__PASSWORD: ${EMQX_DB_PASSWORD:-emqx_pw}
+      EMQX_AUTHORIZATION__SOURCES__1__SERVER: "pg:5432"
+      EMQX_AUTHORIZATION__SOURCES__1__DATABASE: ${DATABASE_NAME:-parsense_test}
+      EMQX_AUTHORIZATION__SOURCES__1__USERNAME: emqx_auth
+      EMQX_AUTHORIZATION__SOURCES__1__PASSWORD: ${EMQX_DB_PASSWORD:-emqx_pw}
+      EMQX_NODE__COOKIE: broker_prod_rehearsal
+    volumes:
+      - ./emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./certs:/opt/emqx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "emqx ctl status >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 512m
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+
+  e2e:
+    image: parsense-test:ci
+    depends_on:
+      emqx:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./simulator:/simulator:ro
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      DATABASE_URL: postgres://${POSTGRES_ADMIN_USER:-parsense_admin}:${POSTGRES_ADMIN_PASSWORD:-admin_pw}@pg:5432/${DATABASE_NAME:-parsense_test}
+      REDIS_URL: redis://redis:6379
+      MQTT_PROD_BROKER_HOST: emqx
+      MQTT_PROD_BROKER_PORT: "1883"
+      MQTT_PROD_BROKER_TLS: "0"
+    command:
+      - sh
+      - -c
+      - >-
+        pytest tests/test_provisioning_and_hw_swap.py tests/test_mqtt_protocol_and_1500b_budget.py -v
+        --no-cov -p no:cacheprovider --tb=short

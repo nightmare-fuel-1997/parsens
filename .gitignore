@@ -1,0 +1,73 @@
+# Parsense unified ignore rules (local dev & isolated server deploy)
+
+# Pytest / local scratch logs
+backend/*.log
+backend/dev-stack-*.pid
+backend/celerybeat-schedule.*
+*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Django ---
+*.sqlite3
+backend/staticfiles/
+backend/media/
+
+# --- Env & secrets (NEVER commit) ---
+.env
+.env.*
+!.env.example
+!.env.vps.example
+.sim.env
+
+# --- Node ---
+node_modules/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+*~
+*.swp
+*.swo
+*.orig
+*.rej
+*.bak
+*.bak-*
+desktop.ini
+folder_icon.ico
+
+# --- Test / coverage artifacts ---
+.coverage
+.coverage.*
+.hypothesis/
+coverage.json
+coverage.xml
+htmlcov/
+.pytest_cache/
+.zcode/
+.opencode/
+.freebuff/
+.superpowers/
+.workbuddy-ai/
+graphify-out/
+
+# --- Runtime certs / backups / staging ---
+/certs/
+/backups/
+/certbot-www/
+/monitoring/prometheus.runtime.yml
+/.deploy_tag
+
+# --- Local MCP / QA scratch ---
+.mcp.json
+.sim-scaffold*/
+.tmp-qa/
+*.patch
+ops/qa-harness/test_unit_password.txt
