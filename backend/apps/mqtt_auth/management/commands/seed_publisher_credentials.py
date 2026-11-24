@@ -1,112 +1,90 @@
-"""Seed the backend MQTT publisher principal (v0.5 E1, Phase 0 2026-10-18).
+"""Seed backend MQTT publisher credentials + service DeviceUnit/SensorSlot rows."""
 
-WHY this command exists: `django-backend` has been documented as the backend's
-broker identity since the MQTT Topic Map was written (§3.3), but it was never
-seeded — the only service accounts in the authn chain were the two subscribers.
-That is why every downlink topic (T3–T9) and `add_dev` were contract-only: no
-credential could publish to them.
+from __future__ import annotations
 
-Same shape as `seed_subscriber_credentials`: the principal is modelled as a
-PROVISIONED slot in the dedicated platform organization, because the EMQX authn
-query resolves credentials through `gateway_slots` and must not touch a tenant.
-
-ACL: publish-only, on exactly the downlink topics the backend uses. It must NOT
-be able to subscribe to telemetry — a publisher that can read every tenant's
-data would be a far larger blast radius than the accepted risk already recorded
-(MQTT Topic Map §3.3: this credential can publish to any org's topics, which is
-required for fan-out).
-
-Usage:
-    manage.py seed_publisher_credentials --username backend-pub --password '...'
-"""
+import uuid
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
-from apps.devices.models import GatewaySlot
+from apps.devices.models import DeviceUnit, SensorSlot
 from apps.mqtt_auth.models import MqttAclRule, MqttDeviceCredential
 from apps.mqtt_auth.services import hash_password
+from apps.tenants.context import admin_alias, tenant_context
 from apps.tenants.models import Organization
 
-PLATFORM_ORG_NAME = "Morghdari Platform"
+PLATFORM_ORG_NAME = "Parsense Platform"
 
-# Category A + device lane (AD-19): the two device-rooted topics this backend
-# publishes to. `+` is deliberate — one publisher serves the whole fleet.
-DEVICE_TOPICS = [
-    "devices/+/desired",
-    "devices/+/command",
-]
-
-# Category B + legacy downlink (MQTT Topic Map §3.3, verbatim).
-TENANT_TOPICS = [
-    "+/farms/+/gateways/+/commands",
-    "+/farms/+/gateways/+/clock/sync",
-    "+/farms/+/gateways/+/ota",
-    "+/farms/+/gateways/+/diagnostics/request",
-]
+PUBLISHER_TOPICS = (
+    "d/+/cfg",
+    "d/+/cmd",
+)
 
 
 class Command(BaseCommand):
-    help = "Seed the backend MQTT publisher principal (idempotent, publish-only)."
+    help = "Seed the backend MQTT publisher principal cleanly into EMQX authn & ACL tables."
 
     def add_arguments(self, parser):
         parser.add_argument("--username", required=True, help="MQTT username (PUBLISHER_USERNAME)")
-        parser.add_argument("--password", required=True, help="MQTT password (hashed, never stored raw)")
-        parser.add_argument(
-            "--client-id",
-            default="django-backend",
-            help="Slot id used for the authn join (default: django-backend)",
-        )
-        parser.add_argument("--org-id", default=None, help="Platform org UUID (default: resolve/create)")
+        parser.add_argument("--password", required=True, help="MQTT password (hashed with bcrypt)")
+        parser.add_argument("--client-id", default="parsense-backend", help="Unit/slot id")
+        parser.add_argument("--org-id", default=None, help="Platform org UUID (optional)")
 
     def handle(self, *args, **options):
         username = options["username"].strip()
         password = options["password"]
         client_id = options["client_id"].strip()
-        if not username or not password:
-            raise CommandError("username and password are required")
+        if not username or not password or not client_id:
+            raise CommandError("username, password, and client-id are required")
 
-        if options["org_id"]:
-            org = Organization.objects.filter(org_id=options["org_id"]).first()
-            if org is None:
-                raise CommandError(f"org {options['org_id']} not found")
-        else:
-            org = Organization.objects.filter(name=PLATFORM_ORG_NAME).first()
-            if org is None:
-                org = Organization.objects.create(name=PLATFORM_ORG_NAME)
-                self.stdout.write(f"created platform org {org.org_id}")
+        alias = admin_alias()
+        with transaction.atomic():
+            if options["org_id"]:
+                org = Organization.objects.using(alias).filter(org_id=options["org_id"]).first()
+                if org is None:
+                    raise CommandError(f"org {options['org_id']} not found")
+            else:
+                org = Organization.objects.using(alias).filter(name=PLATFORM_ORG_NAME).first()
+                if org is None:
+                    new_org_id = uuid.uuid4()
+                    with tenant_context(new_org_id):
+                        org = Organization.objects.create(org_id=new_org_id, name=PLATFORM_ORG_NAME)
+                        self.stdout.write(f"created platform org {org.org_id}")
 
-        slot, created = GatewaySlot.objects.update_or_create(
-            slot_id=client_id,
-            defaults={"org": org, "provisioning_status": "PROVISIONED"},
-        )
-        self.stdout.write(
-            f"gateway_slots[{client_id}] {'created' if created else 'updated'} (PROVISIONED)"
-        )
-
-        _, created = MqttDeviceCredential.objects.update_or_create(
-            device_id=client_id,
-            defaults={
-                "username": username,
-                "password_hash": hash_password(password),
-                "is_active": True,
-                "pending_password_hash": None,
-                "pending_since": None,
-            },
-        )
-        self.stdout.write(
-            f"mqtt_device_credentials[{username}] {'created' if created else 'updated'}"
-        )
-
-        for topic in DEVICE_TOPICS + TENANT_TOPICS:
-            _, created = MqttAclRule.objects.update_or_create(
-                username=username,
-                topic=topic,
-                defaults={"permission": "allow", "action": "publish"},
+            unit, _ = DeviceUnit.objects.update_or_create(
+                unit_id=client_id,
+                defaults={
+                    "hardware_id": f"infra:{client_id}",
+                    "state": "BOUND",
+                    "model": "INFRA-PUB",
+                },
             )
-            self.stdout.write(f"acl[{username}] publish {topic}: {'created' if created else 'updated'}")
+            with tenant_context(org.org_id):
+                SensorSlot.objects.update_or_create(
+                    org=org,
+                    name=client_id,
+                    defaults={
+                        "active_unit": unit,
+                        "provisioning_status": "PROVISIONED",
+                    },
+                )
 
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"publisher {username} seeded — publish-only on {len(DEVICE_TOPICS + TENANT_TOPICS)} topics"
+            MqttDeviceCredential.objects.update_or_create(
+                device_id=client_id,
+                defaults={
+                    "username": username,
+                    "password_hash": hash_password(password),
+                    "is_active": True,
+                    "pending_password_hash": None,
+                    "pending_since": None,
+                },
             )
-        )
+            MqttAclRule.objects.filter(username=username).delete()
+            for topic in PUBLISHER_TOPICS:
+                MqttAclRule.objects.create(
+                    username=username,
+                    topic=topic,
+                    permission="allow",
+                    action="publish",
+                )
+        self.stdout.write(f"seeded publisher credential '{username}' with {len(PUBLISHER_TOPICS)} ACLs")

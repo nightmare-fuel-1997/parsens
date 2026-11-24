@@ -1,23 +1,25 @@
-"""telemetry URLs — mounted at api/v1/ (contract v1.5.0 paths, verbatim)."""
+"""Telemetry URLs (mounted at api/v1/)."""
 
 from django.urls import path
 
 from apps.telemetry.views import (
-    farm_telemetry,
-    metric_types,
-    saloon_analytics_hourly,
-    saloon_telemetry,
+    list_metrics,
+    slot_telemetry_aggregates,
+    slot_telemetry_export,
+    slot_telemetry_history,
+    slot_telemetry_latest,
 )
 
 app_name = "telemetry"
 
 urlpatterns = [
-    path("saloons/<int:saloon_id>/telemetry/", saloon_telemetry, name="saloon-telemetry"),
-    path("farms/<int:farm_id>/telemetry/", farm_telemetry, name="farm-telemetry"),
+    path("metrics/", list_metrics, name="metric-list"),
+    path("slots/<int:slot_id>/telemetry/", slot_telemetry_history, name="slot-telemetry-history"),
+    path("slots/<int:slot_id>/telemetry/latest/", slot_telemetry_latest, name="slot-telemetry-latest"),
     path(
-        "saloons/<int:saloon_id>/analytics/hourly/",
-        saloon_analytics_hourly,
-        name="saloon-analytics-hourly",
+        "slots/<int:slot_id>/telemetry/aggregates/",
+        slot_telemetry_aggregates,
+        name="slot-telemetry-aggregates",
     ),
-    path("metric-types/", metric_types, name="metric-types"),
+    path("slots/<int:slot_id>/telemetry/export/", slot_telemetry_export, name="slot-telemetry-export"),
 ]
