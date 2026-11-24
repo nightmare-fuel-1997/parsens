@@ -208,8 +208,16 @@ class MetricHourlyAggregate(models.Model):
     max_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
     stddev_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
     sample_count = models.IntegerField(default=0)
-    high_variance = models.BooleanField(editable=False, null=True)
 
     class Meta:
         db_table = "metric_hourly_aggregates"
         managed = False
+
+    @property
+    def high_variance(self) -> bool:
+        """Compute `GENERATED ALWAYS AS` variance flag cleanly without emitting INSERT NULLs."""
+        if self.avg_val is not None and self.stddev_val is not None:
+            avg_f = float(self.avg_val)
+            if avg_f != 0.0:
+                return float(self.stddev_val) > (0.15 * abs(avg_f))
+        return False

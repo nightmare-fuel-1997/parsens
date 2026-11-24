@@ -16,9 +16,11 @@ def test_factory_registration_and_slot_unit_swap_preserves_history(api_client, o
     org = org_factory("Factory Swap Org")
     owner = user_factory(org=org, role="owner", username="swap_owner")
     hw_staff = user_factory(username="hw_eng", is_platform_staff=True, staff_role="hardware")
+    admin_staff = user_factory(username="plat_admin", is_platform_staff=True, staff_role="admin")
     installer = user_factory(username="inst_eng", is_platform_staff=True, staff_role="installer")
 
     hw_h = auth_headers_for(hw_staff, org=org, roles=[], extra_claims={"is_platform_staff": True})
+    admin_h = auth_headers_for(admin_staff, org=org, roles=[], extra_claims={"is_platform_staff": True})
     owner_h = auth_headers_for(owner, org=org, roles=["owner"])
 
     # Register two factory DeviceUnits
@@ -40,15 +42,23 @@ def test_factory_registration_and_slot_unit_swap_preserves_history(api_client, o
     assert r_u2.status_code == 201
     claim_u2 = r_u2.json()["claim_code"]
 
-    # Create installation request -> approve -> installer session -> bind SP-1001
+    # Create installation request -> hardware cannot review (403); admin approves (200) -> bind SP-1001
     req_res = api_client.post("/api/v1/provisioning/requests/", {"requested_slot_count": 1}, **owner_h, format="json")
     assert req_res.status_code == 201
     req_id = req_res.json()["id"]
 
-    rev_res = api_client.post(
+    denied_rev = api_client.post(
         f"/api/v1/provisioning/requests/{req_id}/review/",
         {"decision": "approve", "installer_id": installer.id},
         **hw_h,
+        format="json",
+    )
+    assert denied_rev.status_code == 403
+
+    rev_res = api_client.post(
+        f"/api/v1/provisioning/requests/{req_id}/review/",
+        {"decision": "approve", "installer_id": installer.id},
+        **admin_h,
         format="json",
     )
     assert rev_res.status_code == 200

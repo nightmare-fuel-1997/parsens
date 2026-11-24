@@ -35,7 +35,7 @@ def _setup_django():
     django.setup()
 
 
-def handle_message(msg, *, redis_client=None) -> str:
+def handle_message(msg, *, redis_client=None, now_ts: int | None = None) -> str:
     """Process one inbound MQTT message; returns outcome (`OK`, `DUPLICATE`, `DLQ`, `IGNORED`)."""
     from parsense.subscriber.diagnostics import (
         dispatch_command_ack,
@@ -58,11 +58,11 @@ def handle_message(msg, *, redis_client=None) -> str:
 
     if kind == "telemetry":
         return process_telemetry_message(
-            r, org_id=org_id, unit_id=unit_id, topic=msg.topic, raw_payload=msg.payload
+            r, org_id=org_id, unit_id=unit_id, topic=msg.topic, raw_payload=msg.payload, now_ts=now_ts
         )
     if kind == "live":
         return process_live_message(
-            r, org_id=org_id, unit_id=unit_id, topic=msg.topic, raw_payload=msg.payload
+            r, org_id=org_id, unit_id=unit_id, topic=msg.topic, raw_payload=msg.payload, now_ts=now_ts
         )
 
     try:

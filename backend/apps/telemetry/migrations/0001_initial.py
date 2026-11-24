@@ -81,7 +81,6 @@ class Migration(migrations.Migration):
                 ("max_val", models.DecimalField(decimal_places=4, max_digits=10, null=True)),
                 ("stddev_val", models.DecimalField(decimal_places=4, max_digits=10, null=True)),
                 ("sample_count", models.IntegerField(default=0)),
-                ("high_variance", models.BooleanField(editable=False, null=True)),
                 (
                     "metric",
                     models.ForeignKey(

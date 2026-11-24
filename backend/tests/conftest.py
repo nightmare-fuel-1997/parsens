@@ -296,7 +296,33 @@ def _seed_reference_data():
     get_system_user()
 
 
+def _install_cascade_flush(db_conn) -> None:
+    ops_cls = type(db_conn.ops)
+    if getattr(ops_cls, "_parsense_cascade_flush_installed", False):
+        return
+    orig_sql_flush = ops_cls.sql_flush
+
+    def _wrapped_sql_flush(self, style, tables, reset_sequences=False, allow_cascade=False):
+        filtered = [t for t in tables if t not in _REFERENCE_TABLES]
+        with self.connection.cursor() as cursor:
+            existing = set(self.connection.introspection.table_names(cursor))
+        for extra in _UNMANAGED_TABLES:
+            if extra in existing and extra not in filtered:
+                filtered.append(extra)
+        return orig_sql_flush(
+            self,
+            style,
+            filtered,
+            reset_sequences=reset_sequences,
+            allow_cascade=True,
+        )
+
+    ops_cls.sql_flush = _wrapped_sql_flush
+    ops_cls._parsense_cascade_flush_installed = True
+
+
 def _materialize_unmanaged_tables():
+    _install_cascade_flush(connection)
     if connection.vendor == "sqlite":
         with connection.cursor() as cursor:
             for ddl in SQLITE_UNMANAGED_DDL:

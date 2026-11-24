@@ -54,7 +54,7 @@ def test_subscriber_option_a1_clock_drift_autodiscovery_and_dlq(org_factory, red
     # Valid telemetry + clock drift > 600s + 3 windows of pressure triggers Auto-Discovery!
     now = int(time.time())
     for i in range(3):
-        bad_ts = now - 3600 + i  # severe 1-hour skew -> clamped + clock_drift=True
+        bad_ts = now - 3600 + i * 60  # severe 1-hour skew -> clamped to per-minute server_now + clock_drift=True
         res = handle_message(
             _FakeMsg(
                 f"{org.org_id}/p/SP-PIPE-1/t",
@@ -68,6 +68,7 @@ def test_subscriber_option_a1_clock_drift_autodiscovery_and_dlq(org_factory, red
                 ),
             ),
             redis_client=redis_mock,
+            now_ts=now + i * 60,
         )
         assert res == "OK"
 
@@ -75,22 +76,22 @@ def test_subscriber_option_a1_clock_drift_autodiscovery_and_dlq(org_factory, red
     assert "pressure" in slot.supported_metrics
     assert AccountActivityLog.objects.filter(org=org, slot=slot, action="METRIC_AUTODISCOVERED").exists()
 
-    # Duplicate timestamp deduplicated cleanly
-    dup = handle_message(
-        _FakeMsg(
-            f"{org.org_id}/p/SP-PIPE-1/t",
-            json.dumps(
-                {
-                    "v": 1,
-                    "uid": "SP-PIPE-1",
-                    "ts": now - 10,  # within same server second or resend exact clamped/normal ts
-                    "m": {"temp": 24.5, "humidity": 55.0},
-                }
-            ),
+    # Valid reading in window + exact resend deduplicated cleanly
+    msg_4 = _FakeMsg(
+        f"{org.org_id}/p/SP-PIPE-1/t",
+        json.dumps(
+            {
+                "v": 1,
+                "uid": "SP-PIPE-1",
+                "ts": now + 180 - 10,
+                "m": {"temp": 24.5, "humidity": 55.0},
+            }
         ),
-        redis_client=redis_mock,
     )
-    assert dup == "OK"
+    ok_4 = handle_message(msg_4, redis_client=redis_mock, now_ts=now + 180)
+    assert ok_4 == "OK"
+    dup = handle_message(msg_4, redis_client=redis_mock, now_ts=now + 180)
+    assert dup == "DUPLICATE"
 
     # Drain Redis stream -> TimescaleDB/Postgres SensorTelemetry rows
     drained = drain_realtime_stream(redis_client=redis_mock)
