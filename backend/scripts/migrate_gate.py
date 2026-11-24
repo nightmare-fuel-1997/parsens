@@ -94,10 +94,16 @@ def main() -> int:
         connections.close_all()
         del apps
     finally:
+        try:
+            from django.db import connections
+
+            connections.close_all()
+        except Exception:
+            pass
         import psycopg
 
         with psycopg.connect(admin_url, autocommit=True) as conn:
-            conn.execute(f'DROP DATABASE IF EXISTS "{GATE_DB}"')
+            conn.execute(f'DROP DATABASE IF EXISTS "{GATE_DB}" WITH (FORCE)')
         print(f"[gate] throwaway database dropped: {GATE_DB}")
 
     if failures:

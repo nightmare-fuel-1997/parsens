@@ -27,7 +27,7 @@ def _seed_metrics(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("telemetry", "0001_initial"),
+        ("telemetry", "0002_timescale_hypertables"),
     ]
 
     operations = [

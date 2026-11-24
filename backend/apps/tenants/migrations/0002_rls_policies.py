@@ -152,7 +152,7 @@ class Migration(migrations.Migration):
         ("auditing", "0001_initial"),
         ("monitoring", "0001_initial"),
         ("mqtt_auth", "0001_initial"),
-        ("telemetry", "0002_timescale_hypertables"),
+        ("telemetry", "0003_seed_metric_types"),
     ]
 
     operations = [
