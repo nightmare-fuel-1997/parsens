@@ -458,7 +458,10 @@ def test_provisioning_commands_and_live_subscriber_coverage(api_client, org_fact
     # Device config convergence (`d/{uid}/rep`) -> PROVISIONED
     unit_obj = DeviceUnit.objects.get(unit_id="SP-PROV-1")
     rep_res = handle_message(
-        _FakeMsg("d/SP-PROV-1/rep", json.dumps({"v": 1, "cv": unit_obj.desired_config_version, "fw": "1.2.0"})),
+        _FakeMsg(
+            "d/SP-PROV-1/rep",
+            json.dumps({"v": 1, "st": "APPLIED", "cv": unit_obj.desired_config_version, "fw": "1.2.0"}),
+        ),
         redis_client=redis_mock,
     )
     assert rep_res == "OK"
@@ -473,7 +476,7 @@ def test_provisioning_commands_and_live_subscriber_coverage(api_client, org_fact
     assert len(api_client.get(f"/api/v1/slots/{slot_id}/commands/", **view_h).json()) == 1
 
     ack_res = handle_message(
-        _FakeMsg("d/SP-PROV-1/ack", json.dumps({"cid": cid, "st": "OK", "diag": {"rssi": -64}})),
+        _FakeMsg("d/SP-PROV-1/ack", json.dumps({"cid": cid, "st": "SUCCESS", "res": {"rssi": -64, "fw": "1.2.1"}})),
         redis_client=redis_mock,
     )
     assert ack_res == "OK"
@@ -645,7 +648,7 @@ def test_alerts_thresholds_mutes_subscriptions_and_exports_coverage(api_client, 
         threshold_value=8.0,
         message="Overheat",
     )
-    assert len(api_client.get(f"/api/v1/alerts/?status=FIRING&severity=CRITICAL&slot_id={slot.id}", **owner_h).json()) == 1
+    assert len(api_client.get(f"/api/v1/alerts/?status=ACTIVE_TIER_1&severity=CRITICAL&slot_id={slot.id}", **owner_h).json()) == 1
     assert api_client.get("/api/v1/alerts/export/?export_format=bad", **owner_h).status_code == 400
     assert api_client.get("/api/v1/alerts/export/?export_format=csv", **owner_h).status_code == 200
     xlsx = api_client.get("/api/v1/alerts/export/?export_format=xlsx", **owner_h)
@@ -790,7 +793,7 @@ def test_accounts_members_scopes_platform_and_support_coverage(api_client, org_f
     )
 
     al = AlertInstance.objects.create(
-        org=org, slot=slot_obj, alert_type="LOS", severity="CRITICAL", message="lost"
+        org=org, slot=slot_obj, alert_type="DEVICE_OFFLINE", severity="CRITICAL", message="lost"
     )
     assert (
         api_client.post(

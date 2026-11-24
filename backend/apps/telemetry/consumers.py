@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import socket
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 import redis
 from django.db import transaction
@@ -73,7 +73,7 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
     eval_items: list[dict] = []
     dlq_count = 0
 
-    for entry_id, fields in entries:
+    for idx, (entry_id, fields) in enumerate(entries):
         try:
             org_id = str(fields["org_id"])
             slot_id = int(fields["slot_id"])
@@ -96,7 +96,7 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
 
         rows.append(
             SensorTelemetry(
-                server_received_ts=now,
+                server_received_ts=now + timedelta(microseconds=idx),
                 device_ts=device_ts,
                 org_id=org_id,
                 slot_id=slot_id,
