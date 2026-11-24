@@ -1,125 +1,98 @@
-"""OrgDailyUsage — per-tenant cost metering row (v0.7 M7-08, MET-SAAS).
+"""Parsense Monitoring — Daily usage, metric rollups, alert stats & slot uptime."""
 
-Table shape verbatim from docs/data-aggregates-v1.md; DDL + FORCE-RLS policy
-live in monitoring/0001 (UNMANAGED here — same pattern as SaloonTelemetry).
-فارسی: ردیفِ مصرفِ روزانهٔ هر سازمان؛ مدلِ فقط-خواندن، DDL در مهاجرتِ ۰۰۰۱.
-"""
+from __future__ import annotations
 
 from django.db import models
+from django.db.models.functions import Now
 
 
 class OrgDailyUsage(models.Model):
-    id = models.BigAutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", db_column="org_id", on_delete=models.RESTRICT, related_name="+")
+    """Per-organization daily usage and cost estimate."""
+
+    id = models.AutoField(primary_key=True)
     day = models.DateField()
-    msg_count = models.BigIntegerField(default=0)
-    stored_bytes = models.BigIntegerField(default=0)
-    saloon_count = models.IntegerField(default=0)
-    gateway_count = models.IntegerField(default=0)
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    active_slots = models.IntegerField(default=0)
+    telemetry_messages = models.IntegerField(default=0)
+    alerts_fired = models.IntegerField(default=0)
+    estimated_cost_usd = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    computed_at = models.DateTimeField(null=True, db_default=Now())
 
     class Meta:
         db_table = "org_daily_usage"
-        managed = False
         constraints = [
-            models.UniqueConstraint(fields=["org", "day"], name="org_daily_usage_org_day"),
+            models.UniqueConstraint(fields=["org", "day"], name="uq_org_daily_usage_org_day"),
+        ]
+        indexes = [
+            models.Index(fields=["day"], name="idx_org_daily_usage_day"),
         ]
 
 
-# ====================================================================
-# BATCH 1 DAILY AGGREGATES (v0.9 M9-10, docs/data-aggregates-v1.md §2).
-# Read-accelerators with compute-fallback (§5): writers only, no read-path
-# rewiring here — KPI/compliance/quality keep per-request computation until
-# a written Tracker decision removes the fallbacks.
-# All UNMANAGED (DDL + FORCE-RLS in monitoring/0002, same pattern as
-# OrgDailyUsage/monitoring-0001): permanent daily grain, Tehran-calendar day.
-# ====================================================================
-
-
 class MetricDailyAggregate(models.Model):
-    id = models.BigAutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", db_column="org_id", on_delete=models.RESTRICT, related_name="+")
-    saloon = models.ForeignKey("farms.Saloon", db_column="saloon_id", on_delete=models.RESTRICT, related_name="+")
-    slot_id = models.CharField(max_length=50)
-    metric_key = models.CharField(max_length=50)
+    """Permanent daily metric summary per SensorSlot & metric_key."""
+
+    id = models.AutoField(primary_key=True)
     day = models.DateField()
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    slot = models.ForeignKey("devices.SensorSlot", on_delete=models.RESTRICT, related_name="+")
+    metric_key = models.CharField(max_length=20)
     avg_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
     min_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
     max_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
-    inband_minutes = models.IntegerField(default=0)
+    stddev_val = models.DecimalField(max_digits=10, decimal_places=4, null=True)
     sample_count = models.IntegerField(default=0)
 
     class Meta:
         db_table = "metric_daily_aggregates"
-        managed = False
         constraints = [
             models.UniqueConstraint(
-                fields=["org", "saloon", "slot_id", "metric_key", "day"],
-                name="metric_daily_aggregates_grain",
+                fields=["org", "slot", "metric_key", "day"],
+                name="uq_metric_daily_agg",
             ),
         ]
-
-
-class FlockDailySnapshot(models.Model):
-    id = models.BigAutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", db_column="org_id", on_delete=models.RESTRICT, related_name="+")
-    flock = models.ForeignKey("telemetry.FlockCycle", db_column="flock_id", on_delete=models.RESTRICT, related_name="+")
-    saloon = models.ForeignKey("farms.Saloon", db_column="saloon_id", on_delete=models.RESTRICT, related_name="+")
-    day = models.DateField()
-    mortality_cum = models.IntegerField(default=0)
-    mortality_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True)
-    feed_cum_kg = models.DecimalField(max_digits=10, decimal_places=2, null=True)
-    water_cum_l = models.DecimalField(max_digits=10, decimal_places=2, null=True)
-    avg_weight_g = models.DecimalField(max_digits=8, decimal_places=2, null=True)
-    fcr_to_date = models.DecimalField(max_digits=10, decimal_places=3, null=True)
-
-    class Meta:
-        db_table = "flock_daily_snapshots"
-        managed = False
-        constraints = [
-            models.UniqueConstraint(
-                fields=["flock", "saloon", "day"],
-                name="flock_daily_snapshots_grain",
-            ),
+        indexes = [
+            models.Index(fields=["org", "day"], name="idx_metric_daily_org_day"),
         ]
 
 
 class AlertDailyStat(models.Model):
-    id = models.BigAutoField(primary_key=True)
-    org = models.ForeignKey("tenants.Organization", db_column="org_id", on_delete=models.RESTRICT, related_name="+")
-    saloon = models.ForeignKey("farms.Saloon", db_column="saloon_id", on_delete=models.RESTRICT, related_name="+")
+    """Daily alert volume and MTTA statistics per SensorSlot."""
+
+    id = models.AutoField(primary_key=True)
     day = models.DateField()
-    tier = models.IntegerField()
-    metric_key = models.CharField(max_length=20)
-    alert_count = models.IntegerField(default=0)
-    mttr_min = models.DecimalField(max_digits=10, decimal_places=2, null=True)
-    ack_to_resolve_min = models.DecimalField(max_digits=10, decimal_places=2, null=True)
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    slot = models.ForeignKey("devices.SensorSlot", on_delete=models.RESTRICT, related_name="+")
+    total_alerts = models.IntegerField(default=0)
+    resolved_alerts = models.IntegerField(default=0)
+    avg_ack_seconds = models.IntegerField(null=True, blank=True)
+    max_tier = models.IntegerField(default=1)
 
     class Meta:
         db_table = "alert_daily_stats"
-        managed = False
         constraints = [
             models.UniqueConstraint(
-                fields=["org", "saloon", "day", "tier", "metric_key"],
-                name="alert_daily_stats_grain",
+                fields=["org", "slot", "day"],
+                name="uq_alert_daily_stat",
             ),
         ]
 
 
-class GatewayDailyUptime(models.Model):
-    id = models.BigAutoField(primary_key=True)
-    gateway_slot_id = models.CharField(max_length=50)
-    org = models.ForeignKey("tenants.Organization", db_column="org_id", on_delete=models.RESTRICT, related_name="+")
+class SlotDailyUptime(models.Model):
+    """Daily connectivity availability ratio (1-minute expected windows) per SensorSlot."""
+
+    id = models.AutoField(primary_key=True)
     day = models.DateField()
-    online_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True)
-    los_minutes = models.IntegerField(default=0)
-    buffered_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    org = models.ForeignKey("tenants.Organization", on_delete=models.RESTRICT, related_name="+")
+    slot = models.ForeignKey("devices.SensorSlot", on_delete=models.RESTRICT, related_name="+")
+    expected_minutes = models.IntegerField(default=1440)
+    received_minutes = models.IntegerField(default=0)
+    uptime_pct = models.DecimalField(max_digits=6, decimal_places=2, default=0)
 
     class Meta:
-        db_table = "gateway_daily_uptime"
-        managed = False
+        db_table = "slot_daily_uptime"
         constraints = [
             models.UniqueConstraint(
-                fields=["gateway_slot_id", "org", "day"],
-                name="gateway_daily_uptime_grain",
+                fields=["org", "slot", "day"],
+                name="uq_slot_daily_uptime",
             ),
         ]

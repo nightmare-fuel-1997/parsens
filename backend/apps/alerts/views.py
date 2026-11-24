@@ -1,186 +1,704 @@
-"""alerts REST API — M6-01 v1.1 operability set (contract v1.5.0).
+"""REST views for Alerts, Acknowledgements, Thresholds, Profiles, Mutes, Subscriptions & Exports."""
 
-- GET  /saloons/{saloon_id}/alerts/   → {results: [AlertInstance]} (status/source filters)
-- POST /alerts/{alert_id}/acknowledge/ → ack row + Redis pause key in one
-  transaction (the M4-06 service; this is its REST surface, contract C-10:
-  org_id comes from the JWT claim, never from client input).
+from __future__ import annotations
 
-RLS is the Postgres backstop; every queryset also carries the org filter so
-sqlite loops behave identically. A cross-org list read is an EMPTY 200; a
-cross-org acknowledge is a 404 (nothing to acknowledge).
+import csv
+import io
+from uuid import UUID
 
-فارسی: سطح REST هشدارها — فهرستِ هشدارهای یک سالن و رسیده‌سازیِ هشدار؛ رسیده‌سازی
-ردیف و کلیدِ ردیس را یک‌جا می‌نویسد.
-"""
-
-from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
-from rest_framework import status
+from django.db import transaction
+from django.http import HttpResponse
+from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import _claims
-from apps.alerts.models import AlertInstance
-from apps.alerts.serializers import (
-    ALERT_ACK_REQUEST_EXAMPLE,
-    ALERT_ACK_RESPONSE_EXAMPLE,
-    ALERT_LIST_RESPONSE_EXAMPLE,
-    AlertAcknowledgeRequestSerializer,
-    AlertAcknowledgeResponseSerializer,
-    SaloonAlertsResponseSerializer,
+from apps.accounts.permissions import _claims, allowed_slot_ids, can_access_group, can_access_slot
+from apps.alerts.models import (
+    AlertInstance,
+    AlertSubscription,
+    MaintenanceMute,
+    SlotThreshold,
+    ThresholdProfile,
 )
-from apps.common.schemas import TAG_ALERTS, error_responses
-from apps.alerts.services.ack import acknowledge_alert as acknowledge_service
-from apps.alerts.services.ack import pause_minutes
+from apps.alerts.serializers import (
+    AlertAckRequestSerializer,
+    AlertOutSerializer,
+    AlertResolveRequestSerializer,
+    AlertSubscriptionCreateSerializer,
+    AlertSubscriptionOutSerializer,
+    ApplyProfileRequestSerializer,
+    MaintenanceMuteCreateSerializer,
+    MaintenanceMuteOutSerializer,
+    SlotThresholdOutSerializer,
+    SlotThresholdUpdateSerializer,
+    SlotThresholdUpsertSerializer,
+    ThresholdProfileCreateSerializer,
+    ThresholdProfileOutSerializer,
+)
+from apps.alerts.services.ack import acknowledge_alert
+from apps.alerts.services.notifications import NotificationDispatcher
+from apps.alerts.services.thresholds import apply_profile_to_slot
+from apps.auditing.models import AccountActivityLog
+from apps.common.excel import build_xlsx_bytes
+from apps.common.jalali import format_jalali_datetime, format_tehran_iso
+from apps.common.schemas import CONFLICT_RESPONSE, TAG_ALERTS, error_responses
+from apps.devices.models import SensorGroup, SensorSlot
 
-# Escalation-aware humans who may pause a Tier-1 (contract: worker/engineer —
-# managers/owners are escalation recipients and may ack too; the role gate is
-# "someone who works the farm floor or above", never a bare reader).
-ACK_ROLES = {"worker", "engineer", "manager", "owner"}
+
+def _ctx(request) -> tuple[str | None, set[str], bool]:
+    claims = _claims(request)
+    org_id = claims.get("org_id")
+    roles = set(claims.get("roles", []))
+    is_staff_sess = bool(
+        request.user.is_authenticated
+        and request.user.is_platform_staff
+        and (claims.get("support_session") or claims.get("installer_session"))
+    )
+    return org_id, roles, is_staff_sess
 
 
-def _org_id(request):
-    return _claims(request).get("org_id")
-
-
-def _alert_out(row: AlertInstance) -> dict:
+def _alert_out(a: AlertInstance) -> dict:
     return {
-        "alert_id": str(row.id),
-        "metric_type": row.metric_type,
-        "current_status": row.current_status,
-        "current_value": float(row.current_value) if row.current_value is not None else None,
-        "source": row.source,
-        "triggered_at": row.triggered_at.isoformat() if row.triggered_at else None,
-        "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
-        "highest_tier_reached": row.highest_tier_reached,
-        "reason": row.reason,
+        "alert_id": str(a.alert_id),
+        "slot_id": a.slot_id,
+        "slot_name": a.slot.name if a.slot else None,
+        "alert_type": a.alert_type,
+        "metric_code": a.metric_code,
+        "severity": a.severity,
+        "status": a.status,
+        "trigger_value": a.trigger_value,
+        "threshold_value": a.threshold_value,
+        "message": a.message,
+        "triggered_at": a.triggered_at.isoformat(),
+        "jalali_triggered_at": format_jalali_datetime(a.triggered_at),
+        "escalated_tier2_at": a.escalated_tier2_at.isoformat() if a.escalated_tier2_at else None,
+        "escalated_tier3_at": a.escalated_tier3_at.isoformat() if a.escalated_tier3_at else None,
+        "acknowledged_at": a.acknowledged_at.isoformat() if a.acknowledged_at else None,
+        "resolved_at": a.resolved_at.isoformat() if a.resolved_at else None,
+        "resolved_reason": a.resolved_reason,
     }
 
 
-# ---------------------------------------------------------------------------
-# GET /saloons/{saloon_id}/alerts/
-# ---------------------------------------------------------------------------
+def _filtered_alerts_qs(request, org_id: str, is_staff_sess: bool):
+    qs = AlertInstance.objects.select_related("slot").filter(org_id=org_id).order_by("-triggered_at")
+    if not is_staff_sess:
+        allowed = allowed_slot_ids(request.user, org_id)
+        if allowed is not None:
+            qs = qs.filter(slot_id__in=allowed)
+    status = request.query_params.get("status")
+    if status:
+        qs = qs.filter(status=status)
+    slot_id = request.query_params.get("slot_id")
+    if slot_id:
+        qs = qs.filter(slot_id=slot_id)
+    severity = request.query_params.get("severity")
+    if severity:
+        qs = qs.filter(severity=severity)
+    return qs
+
+
 @extend_schema(
     tags=[TAG_ALERTS],
-    operation_id="list_saloon_alerts",
-    summary="List alerts for a saloon",
-    description="""Active alerts (default) or the full history for one saloon.
-Newest-first by `triggered_at`; rows are RLS-scoped to the caller's org.
-
-Filters: `status=ACTIVE` (default, `resolved_at IS NULL`) or `status=ALL`;
-`source=REALTIME|REPLAY_ANALYSIS` narrows the lane. Anything else is a 400 —
-a typo must never silently widen a page.
-
-A foreign/unknown `saloon_id` is an **empty 200**, never a 404 (C-14: ids
-outside the caller's org are never distinguished from unknown ids).""",
+    operation_id="list_alerts",
     parameters=[
-        OpenApiParameter(
-            "saloon_id", int, OpenApiParameter.PATH, description="Saloon id (caller's org)."
-        ),
-        OpenApiParameter(
-            "status",
-            str,
-            OpenApiParameter.QUERY,
-            required=False,
-            enum=["ACTIVE", "ALL"],
-            description="ACTIVE (default) skips resolved rows; ALL returns the history.",
-        ),
-        OpenApiParameter(
-            "source",
-            str,
-            OpenApiParameter.QUERY,
-            required=False,
-            enum=["REALTIME", "REPLAY_ANALYSIS"],
-            description="Restrict to one alert source lane.",
-        ),
+        OpenApiParameter("status", str, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("slot_id", int, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("severity", str, OpenApiParameter.QUERY, required=False),
     ],
-    request=None,
-    responses={
-        200: SaloonAlertsResponseSerializer,
-        **error_responses(400, 401),
-    },
-    examples=[ALERT_LIST_RESPONSE_EXAMPLE],
+    responses={200: AlertOutSerializer(many=True), **error_responses(401, 403)},
 )
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-def saloon_alerts(request, saloon_id: int):
-    org_id = _org_id(request)
-    qs = AlertInstance.objects.filter(saloon_id=saloon_id)
-    if org_id:
-        qs = qs.filter(org_id=org_id)
+def list_alerts(request):
+    org_id, _, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    qs = _filtered_alerts_qs(request, org_id, is_staff_sess)
+    return Response([_alert_out(a) for a in qs[:500]])
 
-    wanted = str(request.query_params.get("status", "ACTIVE")).strip().upper()
-    if wanted == "ACTIVE":
-        qs = qs.filter(resolved_at__isnull=True)
-    elif wanted not in ("ALL", ""):
-        return Response(
-            {"error": "status must be ACTIVE or ALL"}, status=status.HTTP_400_BAD_REQUEST
+
+@extend_schema(
+    tags=[TAG_ALERTS],
+    operation_id="export_alerts",
+    summary="Export scoped organization alerts as CSV or Excel (.xlsx) with Jalali dates",
+    parameters=[
+        OpenApiParameter("export_format", str, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("status", str, OpenApiParameter.QUERY, required=False),
+        OpenApiParameter("slot_id", int, OpenApiParameter.QUERY, required=False),
+    ],
+    responses={200: bytes, **error_responses(400, 401, 403)},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def export_alerts(request):
+    org_id, _, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+
+    fmt = (
+        request.query_params.get("export_format")
+        or request.query_params.get("file_format")
+        or "csv"
+    ).strip().lower()
+    if fmt not in {"csv", "xlsx"}:
+        return Response({"error": "export_format must be 'csv' or 'xlsx'"}, status=400)
+
+    items = list(_filtered_alerts_qs(request, org_id, is_staff_sess)[:5000])
+    headers = [
+        "alert_id",
+        "slot_id",
+        "slot_name",
+        "alert_type",
+        "metric_code",
+        "severity",
+        "status",
+        "trigger_value",
+        "threshold_value",
+        "jalali_triggered_tehran",
+        "tehran_iso",
+        "utc_iso",
+        "resolved_at",
+        "message",
+    ]
+    rows = [
+        [
+            str(a.alert_id),
+            a.slot_id,
+            a.slot.name if a.slot else "",
+            a.alert_type,
+            a.metric_code or "",
+            a.severity,
+            a.status,
+            a.trigger_value if a.trigger_value is not None else "",
+            a.threshold_value if a.threshold_value is not None else "",
+            format_jalali_datetime(a.triggered_at),
+            format_tehran_iso(a.triggered_at),
+            a.triggered_at.isoformat(),
+            a.resolved_at.isoformat() if a.resolved_at else "",
+            a.message,
+        ]
+        for a in items
+    ]
+
+    if fmt == "xlsx":
+        content = build_xlsx_bytes("Alerts", headers, rows)
+        resp = HttpResponse(
+            content,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
+        resp["Content-Disposition"] = 'attachment; filename="parsense-alerts.xlsx"'
+        return resp
 
-    source = str(request.query_params.get("source", "")).strip().upper()
-    if source:
-        if source not in ("REALTIME", "REPLAY_ANALYSIS"):
-            return Response(
-                {"error": "source must be REALTIME or REPLAY_ANALYSIS"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        qs = qs.filter(source=source)
-
-    rows = qs.order_by("-triggered_at")
-    return Response({"results": [_alert_out(r) for r in rows]})
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    writer.writerows(rows)
+    resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
+    resp["Content-Disposition"] = 'attachment; filename="parsense-alerts.csv"'
+    return resp
 
 
-# ---------------------------------------------------------------------------
-# POST /alerts/{alert_id}/acknowledge/
-# ---------------------------------------------------------------------------
 @extend_schema(
     tags=[TAG_ALERTS],
     operation_id="acknowledge_alert",
-    summary="Acknowledge an alert",
-    description="""Writes the acknowledgement row and the Redis escalation-pause key
-in one transaction (M4-06 service). Allowed for `worker`/`engineer`/`manager`/
-`owner` — a bare reader cannot pause an escalation.
-
-Acknowledging pauses **escalation** for the configured window (default
-10 minutes, `system_configuration`); it does not resolve the alert or hide a
-Tier-1 velocity breach from the paging paths (Decision 10: NH3 and temp
-velocity always page).
-
-Cross-org ids are a 404 — nothing to acknowledge, never an oracle.""",
-    parameters=[
-        OpenApiParameter(
-            "alert_id",
-            str,
-            OpenApiParameter.PATH,
-            description="Alert instance id (uuid).",
-        )
-    ],
-    request=AlertAcknowledgeRequestSerializer,
-    responses={
-        200: AlertAcknowledgeResponseSerializer,
-        **error_responses(401, 403, 404),
-    },
-    examples=[ALERT_ACK_REQUEST_EXAMPLE, ALERT_ACK_RESPONSE_EXAMPLE],
+    parameters=[OpenApiParameter("alert_id", str, OpenApiParameter.PATH)],
+    request=AlertAckRequestSerializer,
+    responses={200: AlertOutSerializer, 409: CONFLICT_RESPONSE, **error_responses(401, 403, 404)},
 )
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
-def alert_acknowledge(request, alert_id):
-    org_id = _org_id(request)
-    if not org_id or not (set(_claims(request).get("roles", [])) & ACK_ROLES):
-        return Response({"error": "assigned worker/engineer required"}, status=403)
+def alert_acknowledge(request, alert_id: UUID):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
 
-    alert = AlertInstance.objects.filter(org_id=org_id, id=alert_id).first()
+    alert = AlertInstance.objects.select_related("slot").filter(org_id=org_id, alert_id=alert_id).first()
     if alert is None:
         return Response({"error": "alert not found"}, status=404)
+    if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
+        return Response({"error": "alert not found"}, status=404)
 
-    notes = str(request.data.get("notes", "")).strip() or None
-    row = acknowledge_service(alert, request.user, notes=notes)
+    try:
+        updated = acknowledge_alert(alert, actor=request.user, note=str(request.data.get("note") or ""))
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=409)
+    updated.slot = alert.slot
+    return Response(_alert_out(updated))
+
+
+@extend_schema(
+    tags=[TAG_ALERTS],
+    operation_id="resolve_alert",
+    parameters=[OpenApiParameter("alert_id", str, OpenApiParameter.PATH)],
+    request=AlertResolveRequestSerializer,
+    responses={200: AlertOutSerializer, **error_responses(401, 403, 404)},
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def alert_resolve(request, alert_id: UUID):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+
+    alert = AlertInstance.objects.select_related("slot").filter(org_id=org_id, alert_id=alert_id).first()
+    if alert is None:
+        return Response({"error": "alert not found"}, status=404)
+    if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
+        return Response({"error": "alert not found"}, status=404)
+
+    reason = str(request.data.get("reason") or "manual_resolve").strip() or "manual_resolve"
+    with transaction.atomic():
+        alert.status = "RESOLVED"
+        alert.resolved_at = timezone.now()
+        alert.resolved_reason = reason
+        alert.save(update_fields=["status", "resolved_at", "resolved_reason"])
+        AccountActivityLog.objects.create(
+            actor=request.user,
+            org_id=org_id,
+            slot_id=alert.slot_id,
+            action="ALERT_RESOLVED",
+            details={"alert_id": str(alert.alert_id), "reason": reason},
+        )
+    NotificationDispatcher.dispatch(
+        org_id=str(org_id),
+        slot_id=alert.slot_id,
+        alert_id=str(alert.alert_id),
+        alert_type=alert.alert_type,
+        severity=alert.severity,
+        status="RESOLVED",
+        message=f"Alert resolved ({reason})",
+        event="ALERT_RESOLVED",
+    )
+    return Response(_alert_out(alert))
+
+
+# ---------------------------------------------------------------------------
+# SlotThresholds & ThresholdProfiles
+# ---------------------------------------------------------------------------
+
+
+def _thresh_out(t: SlotThreshold) -> dict:
+    return {
+        "id": t.id,
+        "slot_id": t.slot_id,
+        "profile_id": t.profile_id,
+        "metric_code": t.metric_code,
+        "min_value": t.min_value,
+        "max_value": t.max_value,
+        "breach_duration_sec": t.breach_duration_sec,
+        "hysteresis": t.hysteresis,
+        "severity": t.severity,
+        "is_enabled": t.is_enabled,
+    }
+
+
+@extend_schema(
+    methods=["GET"],
+    tags=[TAG_ALERTS],
+    operation_id="list_thresholds",
+    responses={200: SlotThresholdOutSerializer(many=True), **error_responses(401, 403)},
+)
+@extend_schema(
+    methods=["POST"],
+    tags=[TAG_ALERTS],
+    operation_id="upsert_slot_threshold",
+    request=SlotThresholdUpsertSerializer,
+    responses={200: SlotThresholdOutSerializer, **error_responses(400, 401, 403, 404)},
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def thresholds_collection(request):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+
+    if request.method == "GET":
+        qs = SlotThreshold.objects.filter(org_id=org_id).order_by("slot_id", "metric_code")
+        if not is_staff_sess:
+            allowed = allowed_slot_ids(request.user, org_id)
+            if allowed is not None:
+                qs = qs.filter(slot_id__in=allowed)
+        slot_id = request.query_params.get("slot_id")
+        if slot_id:
+            qs = qs.filter(slot_id=slot_id)
+        return Response([_thresh_out(t) for t in qs])
+
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+
+    serializer = SlotThresholdUpsertSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid threshold", "detail": serializer.errors}, status=400)
+    data = serializer.validated_data
+    slot = SensorSlot.objects.filter(org_id=org_id, pk=data["slot_id"]).first()
+    if slot is None or (not is_staff_sess and not can_access_slot(request.user, org_id, slot.id)):
+        return Response({"error": "slot not found"}, status=404)
+
+    with transaction.atomic():
+        obj, created = SlotThreshold.objects.update_or_create(
+            org_id=org_id,
+            slot=slot,
+            metric_code=data["metric_code"],
+            defaults={
+                "min_value": data.get("min_value"),
+                "max_value": data.get("max_value"),
+                "breach_duration_sec": data.get("breach_duration_sec"),
+                "hysteresis": data.get("hysteresis"),
+                "severity": data.get("severity", "CRITICAL"),
+                "is_enabled": data.get("is_enabled", True),
+                "updated_by": request.user,
+            },
+        )
+        AccountActivityLog.objects.create(
+            actor=request.user,
+            org_id=org_id,
+            slot=slot,
+            action="THRESHOLD_UPDATED",
+            details={"metric": obj.metric_code, "min": obj.min_value, "max": obj.max_value},
+        )
+    return Response(_thresh_out(obj), status=201 if created else 200)
+
+
+@extend_schema(
+    methods=["PATCH"],
+    tags=[TAG_ALERTS],
+    operation_id="update_threshold",
+    parameters=[OpenApiParameter("rule_id", int, OpenApiParameter.PATH)],
+    request=SlotThresholdUpdateSerializer,
+    responses={200: SlotThresholdOutSerializer, **error_responses(400, 401, 403, 404)},
+)
+@extend_schema(
+    methods=["DELETE"],
+    tags=[TAG_ALERTS],
+    operation_id="delete_threshold",
+    parameters=[OpenApiParameter("rule_id", int, OpenApiParameter.PATH)],
+    responses={204: None, **error_responses(401, 403, 404)},
+)
+@api_view(["PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def threshold_detail(request, rule_id: int):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+
+    rule = SlotThreshold.objects.filter(org_id=org_id, pk=rule_id).first()
+    if rule is None or (not is_staff_sess and not can_access_slot(request.user, org_id, rule.slot_id)):
+        return Response({"error": "threshold not found"}, status=404)
+
+    if request.method == "DELETE":
+        rule.delete()
+        return Response(status=204)
+
+    serializer = SlotThresholdUpdateSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid threshold update", "detail": serializer.errors}, status=400)
+    data = serializer.validated_data
+    for field in ("min_value", "max_value", "breach_duration_sec", "hysteresis", "severity", "is_enabled"):
+        if field in data:
+            setattr(rule, field, data[field])
+    rule.updated_by = request.user
+    rule.save()
+    return Response(_thresh_out(rule))
+
+
+@extend_schema(
+    methods=["GET"],
+    tags=[TAG_ALERTS],
+    operation_id="list_threshold_profiles",
+    responses={200: ThresholdProfileOutSerializer(many=True), **error_responses(401, 403)},
+)
+@extend_schema(
+    methods=["POST"],
+    tags=[TAG_ALERTS],
+    operation_id="create_threshold_profile",
+    request=ThresholdProfileCreateSerializer,
+    responses={201: ThresholdProfileOutSerializer, 409: CONFLICT_RESPONSE, **error_responses(400, 401, 403)},
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def threshold_profiles(request):
+    org_id, roles, _ = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+
+    if request.method == "GET":
+        rows = ThresholdProfile.objects.filter(org_id=org_id).order_by("name")
+        return Response(
+            [
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "description": p.description,
+                    "rules": p.rules,
+                    "created_at": p.created_at.isoformat() if p.created_at else None,
+                }
+                for p in rows
+            ]
+        )
+
+    if "owner" not in roles:
+        return Response({"error": "only org owner may create threshold profiles"}, status=403)
+    serializer = ThresholdProfileCreateSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid profile", "detail": serializer.errors}, status=400)
+    data = serializer.validated_data
+    name = data["name"].strip()
+    if ThresholdProfile.objects.filter(org_id=org_id, name=name).exists():
+        return Response({"error": "profile with this name already exists"}, status=409)
+    p = ThresholdProfile.objects.create(
+        org_id=org_id,
+        name=name,
+        description=data.get("description"),
+        rules=data["rules"],
+        created_by=request.user,
+    )
     return Response(
         {
-            "alert_id": str(alert.id),
-            "acknowledged_by": request.user.id,
-            "pause_minutes": row.pause_minutes or pause_minutes(),
-            "status": "ACKNOWLEDGED",
+            "id": p.id,
+            "name": p.name,
+            "description": p.description,
+            "rules": p.rules,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
         },
-        status=status.HTTP_200_OK,
+        status=201,
     )
+
+
+@extend_schema(
+    tags=[TAG_ALERTS],
+    operation_id="apply_slot_threshold_profile",
+    parameters=[OpenApiParameter("slot_id", int, OpenApiParameter.PATH)],
+    request=ApplyProfileRequestSerializer,
+    responses={200: SlotThresholdOutSerializer(many=True), **error_responses(400, 401, 403, 404)},
+)
+@api_view(["PUT"])
+@permission_classes([IsAuthenticated])
+def apply_slot_profile(request, slot_id: int):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+
+    slot = SensorSlot.objects.filter(org_id=org_id, pk=slot_id).first()
+    if slot is None or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id)):
+        return Response({"error": "slot not found"}, status=404)
+
+    pid = request.data.get("profile_id")
+    profile = ThresholdProfile.objects.filter(org_id=org_id, pk=pid).first()
+    if profile is None:
+        return Response({"error": "threshold profile not found"}, status=404)
+
+    applied = apply_profile_to_slot(profile, slot, actor=request.user)
+    return Response([_thresh_out(t) for t in applied])
+
+
+# ---------------------------------------------------------------------------
+# MaintenanceMutes & AlertSubscriptions
+# ---------------------------------------------------------------------------
+
+
+@extend_schema(
+    methods=["GET"],
+    tags=[TAG_ALERTS],
+    operation_id="list_maintenance_mutes",
+    responses={200: MaintenanceMuteOutSerializer(many=True), **error_responses(401, 403)},
+)
+@extend_schema(
+    methods=["POST"],
+    tags=[TAG_ALERTS],
+    operation_id="create_maintenance_mute",
+    request=MaintenanceMuteCreateSerializer,
+    responses={201: MaintenanceMuteOutSerializer, **error_responses(400, 401, 403)},
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def maintenance_mutes(request):
+    org_id, roles, is_staff_sess = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+
+    if request.method == "GET":
+        rows = MaintenanceMute.objects.filter(org_id=org_id).order_by("-starts_at")[:200]
+        return Response(
+            [
+                {
+                    "id": m.id,
+                    "group_id": m.group_id,
+                    "slot_id": m.slot_id,
+                    "starts_at": m.starts_at.isoformat(),
+                    "ends_at": m.ends_at.isoformat(),
+                    "reason": m.reason,
+                }
+                for m in rows
+            ]
+        )
+
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+
+    serializer = MaintenanceMuteCreateSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid mute payload", "detail": serializer.errors}, status=400)
+    data = serializer.validated_data
+    if data["ends_at"] <= data["starts_at"]:
+        return Response({"error": "ends_at must be after starts_at"}, status=400)
+
+    group_id = data.get("group_id")
+    slot_id = data.get("slot_id")
+    if group_id is None and slot_id is None and "owner" not in roles:
+        return Response({"error": "only owner may create org-wide mute"}, status=403)
+    if slot_id is not None and (
+        not SensorSlot.objects.filter(org_id=org_id, pk=slot_id).exists()
+        or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id))
+    ):
+        return Response({"error": "slot not found or outside scope"}, status=404)
+    if group_id is not None and (
+        not SensorGroup.objects.filter(org_id=org_id, pk=group_id).exists()
+        or (not is_staff_sess and not can_access_group(request.user, org_id, group_id))
+    ):
+        return Response({"error": "group not found or outside scope"}, status=404)
+
+    mute = MaintenanceMute.objects.create(
+        org_id=org_id,
+        group_id=group_id,
+        slot_id=slot_id,
+        starts_at=data["starts_at"],
+        ends_at=data["ends_at"],
+        reason=data["reason"].strip(),
+        created_by=request.user,
+    )
+    return Response(
+        {
+            "id": mute.id,
+            "group_id": mute.group_id,
+            "slot_id": mute.slot_id,
+            "starts_at": mute.starts_at.isoformat(),
+            "ends_at": mute.ends_at.isoformat(),
+            "reason": mute.reason,
+        },
+        status=201,
+    )
+
+
+@extend_schema(
+    tags=[TAG_ALERTS],
+    operation_id="delete_maintenance_mute",
+    parameters=[OpenApiParameter("mute_id", int, OpenApiParameter.PATH)],
+    responses={204: None, **error_responses(401, 403, 404)},
+)
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated])
+def maintenance_mute_delete(request, mute_id: int):
+    org_id, roles, _ = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    if not ({"owner", "operator"} & roles):
+        return Response({"error": "owner or operator role required"}, status=403)
+    mute = MaintenanceMute.objects.filter(org_id=org_id, pk=mute_id).first()
+    if mute is None:
+        return Response({"error": "mute not found"}, status=404)
+    mute.delete()
+    return Response(status=204)
+
+
+@extend_schema(
+    methods=["GET"],
+    tags=[TAG_ALERTS],
+    operation_id="list_alert_subscriptions",
+    responses={200: AlertSubscriptionOutSerializer(many=True), **error_responses(401, 403)},
+)
+@extend_schema(
+    methods=["POST"],
+    tags=[TAG_ALERTS],
+    operation_id="create_alert_subscription",
+    request=AlertSubscriptionCreateSerializer,
+    responses={201: AlertSubscriptionOutSerializer, **error_responses(400, 401, 403)},
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def alert_subscriptions(request):
+    org_id, roles, _ = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+
+    if request.method == "GET":
+        qs = AlertSubscription.objects.filter(org_id=org_id)
+        if "owner" not in roles:
+            qs = qs.filter(user=request.user)
+        return Response(
+            [
+                {
+                    "id": s.id,
+                    "user_id": s.user_id,
+                    "group_id": s.group_id,
+                    "slot_id": s.slot_id,
+                    "min_severity": s.min_severity,
+                    "channels": s.channels,
+                    "is_enabled": s.is_enabled,
+                }
+                for s in qs.order_by("id")
+            ]
+        )
+
+    serializer = AlertSubscriptionCreateSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid subscription", "detail": serializer.errors}, status=400)
+    data = serializer.validated_data
+    slot_id = data.get("slot_id")
+    group_id = data.get("group_id")
+    if slot_id is not None and not can_access_slot(request.user, org_id, slot_id):
+        return Response({"error": "slot outside scope"}, status=403)
+    if group_id is not None and not can_access_group(request.user, org_id, group_id):
+        return Response({"error": "group outside scope"}, status=403)
+
+    sub = AlertSubscription.objects.create(
+        org_id=org_id,
+        user=request.user,
+        group_id=group_id,
+        slot_id=slot_id,
+        min_severity=data["min_severity"],
+        channels=data["channels"],
+        is_enabled=data["is_enabled"],
+    )
+    return Response(
+        {
+            "id": sub.id,
+            "user_id": sub.user_id,
+            "group_id": sub.group_id,
+            "slot_id": sub.slot_id,
+            "min_severity": sub.min_severity,
+            "channels": sub.channels,
+            "is_enabled": sub.is_enabled,
+        },
+        status=201,
+    )
+
+
+@extend_schema(
+    tags=[TAG_ALERTS],
+    operation_id="delete_alert_subscription",
+    parameters=[OpenApiParameter("sub_id", int, OpenApiParameter.PATH)],
+    responses={204: None, **error_responses(401, 403, 404)},
+)
+@api_view(["DELETE"])
+@permission_classes([IsAuthenticated])
+def alert_subscription_delete(request, sub_id: int):
+    org_id, roles, _ = _ctx(request)
+    if not org_id:
+        return Response({"error": "no active org"}, status=403)
+    sub = AlertSubscription.objects.filter(org_id=org_id, pk=sub_id).first()
+    if sub is None:
+        return Response({"error": "subscription not found"}, status=404)
+    if sub.user_id != request.user.id and "owner" not in roles:
+        return Response({"error": "forbidden"}, status=403)
+    sub.delete()
+    return Response(status=204)

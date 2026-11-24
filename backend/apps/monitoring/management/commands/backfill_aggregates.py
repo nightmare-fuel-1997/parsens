@@ -1,50 +1,33 @@
-"""Backfill batch-1 daily aggregates over a Tehran-date range (v0.9 M9-10).
+"""Backfill daily aggregates, alert stats, slot uptime & org daily usage."""
 
-Ops-run: `manage.py backfill_aggregates --from YYYY-MM-DD [--to YYYY-MM-DD]`
-(days ascending, every builder per day). Writers are idempotent upserts, so
-re-runs and late-buffered replays correct rows instead of duplicating them —
-run this after deploys, restores, or replay storms to close backfill gaps
-(docs/data-aggregates-v1.md §4).
-"""
+from __future__ import annotations
 
-import datetime as dt
+from datetime import date, timedelta
 
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
+from django.utils import timezone
 
 from apps.monitoring.services_aggregates import (
-    build_alert_stats,
-    build_flock_snapshots,
-    build_gateway_uptime,
-    build_metric_daily,
+    build_alert_stats_for_day,
+    build_metric_daily_for_day,
+    build_org_usage_for_day,
+    build_slot_uptime_for_day,
 )
 
 
 class Command(BaseCommand):
-    help = "Backfill batch-1 daily aggregates over a Tehran-date range (inclusive)."
+    help = "Backfill daily metric, alert, uptime & usage rollups for the last N days."
 
     def add_arguments(self, parser):
-        parser.add_argument("--from", dest="from_date", required=True, help="First Tehran day, YYYY-MM-DD.")
-        parser.add_argument("--to", dest="to_date", default=None, help="Last Tehran day, YYYY-MM-DD (default: yesterday).")
+        parser.add_argument("--days", type=int, default=7, help="Number of past days to backfill")
 
-    def handle(self, **options):
-        try:
-            first = dt.date.fromisoformat(options["from_date"])
-            last = (
-                dt.date.fromisoformat(options["to_date"])
-                if options["to_date"]
-                else dt.date.today() - dt.timedelta(days=1)
-            )
-        except ValueError as exc:
-            raise CommandError(f"bad date: {exc}") from exc
-        if last < first:
-            raise CommandError("--to precedes --from")
-        day = first
-        while day <= last:
-            metric = build_metric_daily(day)
-            flocks = build_flock_snapshots(day)
-            alerts = build_alert_stats(day)
-            uptime = build_gateway_uptime(day)
-            self.stdout.write(
-                f"{day}: metric={metric} flocks={flocks} alerts={alerts} uptime={uptime}"
-            )
-            day += dt.timedelta(days=1)
+    def handle(self, *args, **options):
+        days = max(1, options["days"])
+        today = timezone.now().date()
+        for offset in range(1, days + 1):
+            day: date = today - timedelta(days=offset)
+            m = build_metric_daily_for_day(day)
+            a = build_alert_stats_for_day(day)
+            u = build_slot_uptime_for_day(day)
+            o = build_org_usage_for_day(day)
+            self.stdout.write(f"{day}: metrics={m} alerts={a} uptime={u} usage={o}")

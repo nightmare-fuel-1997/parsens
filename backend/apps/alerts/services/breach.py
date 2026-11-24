@@ -1,152 +1,121 @@
-"""Breach accumulation + hysteresis — the detection gate before any firing.
+"""Sustained static threshold breach & hysteresis recovery evaluation."""
 
-Canon (Walkthrough §4.2, TUTORIAL §3.2 lines 69–77, AU-BREACH-TTL): the breach
-key holds JSON STATE — {"started_at", "alerted", "value"} — with TTL =
-breach_duration_sec refreshed on EVERY consecutive breach observation
-(including ones arriving after an alert already fired). The key TTL answers
-"how long can this episode live unattended"; the stored started_at answers
-"how long has it ACTUALLY been breaching". Tier 1 fires exactly once per
-episode, when elapsed(started_at) ≥ breach_duration_sec — never before, never
-twice (the original ex=900-set-once design expired the key at the very moment
-the 15-minute alert should fire, so it mathematically never could).
-
-Hysteresis (flapping prevention): once breaching, the metric stays IN BREACH
-until the value drops `hysteresis_buffer_units` BELOW the max — not merely
-below it. This stops a noisy sensor hovering at the line from creating
-alert/resolve/alert cycles.
-
-فارسی: تشخیصِ عبور از آستانه با تاخیرِ ۹۰۰ ثانیه و مانعِ نوسان؛ وضعیتِ نقض در
-خودِ کلید ردیس (زمانِ شروع و پرچمِ هشدار) نگه‌داری می‌شود تا هشدار دقیقاً یک بار
-و دقیقاً پس از ۱۵ دقیقهٔ پیوسته صادر شود.
-"""
+from __future__ import annotations
 
 import json
-import logging
 import time
 
-logger = logging.getLogger(__name__)
+from apps.alerts.services.capability_profile import metric_enabled_for_slot
+from apps.alerts.services.firing import fire_or_keep_alert, resolve_active_alerts
+from apps.alerts.services.mutes import is_slot_muted
+from apps.alerts.services.redis_keys import (
+    breach_state_key,
+    config_float,
+    config_int,
+    get_redis_client,
+)
+from apps.alerts.services.thresholds import get_cached_slot_thresholds
 
 
-def _now(clock_now: float | None) -> float:
-    """Injected clock wins; wall clock is the production default.
+def evaluate_threshold_breaches(
+    *,
+    org_id: str,
+    slot_id: int,
+    metrics: dict[str, float],
+    ts: int | None = None,
+    group_id: int | None = None,
+    supported_metrics: list[str] | None = None,
+    redis_client=None,
+) -> dict:
+    """Evaluate sustained min/max SlotThresholds with duration & hysteresis clearance."""
+    r = redis_client or get_redis_client()
+    now_ts = int(ts if ts is not None else time.time())
+    default_duration = config_int("breach_duration_sec", 300)
+    default_hysteresis = config_float("hysteresis_buffer_units", 0.5)
 
-    فارسی: ساعتِ تزریقی برای تست؛ ساعتِ واقعی پیش‌فرضِ تولید.
-    """
-    return clock_now if clock_now is not None else time.time()
+    rules = get_cached_slot_thresholds(slot_id, org_id, redis_client=r)
+    if not rules:
+        return {"fired": [], "resolved": []}
 
+    muted = is_slot_muted(org_id, slot_id, group_id=group_id)
+    fired: list[str] = []
+    resolved: list[str] = []
 
-def _read_state(client, key: str) -> dict | None:
-    raw = client.get(key)
-    if not raw:
-        return None
-    try:
-        return json.loads(raw)
-    except ValueError:
-        # Legacy/plain-value blob (pre-M4-05 shape): treat as fresh episode.
-        try:
-            return {"started_at": None, "alerted": False, "value": float(raw)}
-        except (TypeError, ValueError):
-            return None
+    for rule in rules:
+        metric = rule["metric_code"]
+        if metric not in metrics:
+            continue
+        if not metric_enabled_for_slot(slot_id, metric, supported_metrics=supported_metrics):
+            continue
 
+        val = float(metrics[metric])
+        min_v = rule.get("min_value")
+        max_v = rule.get("max_value")
+        duration_sec = (
+            int(rule["breach_duration_sec"])
+            if rule.get("breach_duration_sec") is not None
+            else default_duration
+        )
+        hyst = float(rule["hysteresis"]) if rule.get("hysteresis") is not None else default_hysteresis
+        severity = rule.get("severity") or "CRITICAL"
+        bkey = breach_state_key(slot_id, metric)
 
-def track_breach(
-    client,
-    saloon_id: int,
-    metric: str,
-    value: float,
-    max_threshold: float,
-    hysteresis_buffer: float,
-    duration_sec: int,
-    clock_now: float | None = None,
-) -> str:
-    """Track one metric reading against its max threshold.
+        direction = None
+        limit = None
+        if max_v is not None and val > float(max_v):
+            direction = "THRESHOLD_HIGH"
+            limit = float(max_v)
+        elif min_v is not None and val < float(min_v):
+            direction = "THRESHOLD_LOW"
+            limit = float(min_v)
 
-    Returns one of:
-      "breaching" — value ≥ max OR still inside the hysteresis band
-      "resolved"  — was breaching, now dropped past the hysteresis buffer
-      "normal"    — never was breaching, value is fine
+        if direction is not None:
+            if muted:
+                continue
+            raw_state = r.get(bkey)
+            state = None
+            if raw_state:
+                try:
+                    state = json.loads(raw_state)
+                except (TypeError, ValueError):
+                    state = None
+            if state is None or state.get("dir") != direction:
+                state = {"dir": direction, "started_ts": now_ts}
+            elapsed = now_ts - int(state["started_ts"])
+            r.set(bkey, json.dumps(state), ex=max(600, duration_sec * 3))
+            if elapsed >= duration_sec:
+                fire_or_keep_alert(
+                    org_id=org_id,
+                    slot_id=slot_id,
+                    alert_type=direction,
+                    metric_code=metric,
+                    severity=severity,
+                    trigger_value=val,
+                    threshold_value=limit,
+                    message=f"{metric} ({val}) breached {direction} limit ({limit}) for >= {duration_sec}s",
+                )
+                fired.append(f"{metric}:{direction}")
+        else:
+            # Clear pending breach timer cleanly; auto-resolve active threshold alerts if past hysteresis
+            r.delete(bkey)
+            within_high = max_v is None or val <= (float(max_v) - hyst)
+            within_low = min_v is None or val >= (float(min_v) + hyst)
+            if within_high and within_low:
+                cnt_hi = resolve_active_alerts(
+                    org_id=org_id,
+                    slot_id=slot_id,
+                    alert_type="THRESHOLD_HIGH",
+                    metric_code=metric,
+                    reason="recovered_hysteresis",
+                )
+                cnt_lo = resolve_active_alerts(
+                    org_id=org_id,
+                    slot_id=slot_id,
+                    alert_type="THRESHOLD_LOW",
+                    metric_code=metric,
+                    reason="recovered_hysteresis",
+                )
+                if cnt_hi or cnt_lo:
+                    resolved.append(metric)
 
-    The breach key TTL is REFRESHED on every consecutive breach observation
-    (Walkthrough lines 763–780) while started_at PRESERVES the true episode
-    age so the duration filter can fire at exactly breach_duration_sec.
-    فارسی: هر مشاهدهٔ پیوسته، مهلتِ کلید را تازه می‌کند اما زمانِ شروعِ نقض
-    دست‌نخورده می‌ماند.
-    """
-    from apps.alerts.services.redis_keys import breach_key
-
-    key = breach_key(saloon_id, metric)
-    state = _read_state(client, key)
-    in_band = value >= max_threshold
-
-    if in_band or state is not None:
-        # Hysteresis: resolve ONLY when the value dropped hysteresis_buffer
-        # units INSIDE (below) the threshold.
-        if not in_band and value < max_threshold - hysteresis_buffer:
-            client.delete(key)
-            logger.info(
-                "breach resolved: saloon=%s metric=%s value=%s (threshold=%s)",
-                saloon_id, metric, value, max_threshold,
-            )
-            return "resolved"
-
-        if state is None:
-            state = {"started_at": _now(clock_now), "alerted": False}
-        state["value"] = value
-        client.set(key, json.dumps(state), ex=duration_sec)
-        return "breaching"
-
-    return "normal"
-
-
-def consume_fire(
-    client,
-    saloon_id: int,
-    metric: str,
-    duration_sec: int,
-    clock_now: float | None = None,
-) -> bool:
-    """True EXACTLY ONCE per breach episode, when elapsed ≥ duration_sec.
-
-    Marks alerted=True on success (preserving the remaining TTL — the mark is
-    bookkeeping, not a refresh). Idempotent: a second call returns False.
-    فارسی: فقط یک بار در طولِ یک دورهٔ نقض، بعد از گذراندنِ کاملِ مهلت، True
-    برمی‌گرداند.
-    """
-    from apps.alerts.services.redis_keys import breach_key
-
-    key = breach_key(saloon_id, metric)
-    state = _read_state(client, key)
-    if not state or state.get("started_at") is None:
-        return False
-    if state.get("alerted"):
-        return False
-
-    elapsed = _now(clock_now) - state["started_at"]
-    if elapsed < duration_sec:
-        return False
-
-    state["alerted"] = True
-    remaining = client.ttl(key)
-    client.set(key, json.dumps(state), ex=max(remaining, 1))
-    logger.info(
-        "duration met: saloon=%s metric=%s elapsed=%.0fs ≥ %ds — cleared to fire",
-        saloon_id, metric, elapsed, duration_sec,
-    )
-    return True
-
-
-def breach_value(client, saloon_id: int, metric: str) -> float | None:
-    """Last value observed inside the current breach episode (None if none).
-
-    Escalation sweep uses this to stamp current_value between firings.
-    فارسی: آخرین مقدارِ ثبت‌شده در دورهٔ نقض جاری برای به‌روزرسانیِ ردیفِ هشدار.
-    """
-    from apps.alerts.services.redis_keys import breach_key
-
-    state = _read_state(client, breach_key(saloon_id, metric))
-    if not state or state.get("value") is None:
-        return None
-    try:
-        return float(state["value"])
-    except (TypeError, ValueError):
-        return None
+    return {"fired": fired, "resolved": resolved}

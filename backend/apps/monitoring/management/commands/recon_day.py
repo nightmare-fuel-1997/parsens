@@ -1,31 +1,32 @@
-"""Daily reconciliation ledger (v0.9 M9-10/B5, M9-02 tooling).
+"""Print daily telemetry/alert reconciliation summary across one or all orgs."""
 
-Ops-run: `manage.py recon_day [--day YYYY-MM-DD] [--org UUID]` — the same
-report as GET /reconciliation/, printable from cron into the pilot log.
-"""
+from __future__ import annotations
 
 import json
+from datetime import date
 
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
+from django.utils import timezone
 
-from apps.monitoring.ops_services import recon_day_report
+from apps.monitoring.ops_services import daily_reconciliation
+from apps.tenants.context import admin_alias, tenant_context
+from apps.tenants.models import Organization
 
 
 class Command(BaseCommand):
-    help = "Print one Tehran day's delivery ledger (DB rows + DLQ rows + alerts)."
+    help = "Run daily reconciliation across organizations."
 
     def add_arguments(self, parser):
-        parser.add_argument("--day", default=None, help="Tehran day, YYYY-MM-DD (default: yesterday).")
-        parser.add_argument("--org", default=None, help="Org UUID (default: all orgs).")
+        parser.add_argument("--day", default=None, help="Target date YYYY-MM-DD (default: today)")
+        parser.add_argument("--org-id", default=None, help="Optional single organization UUID")
 
-    def handle(self, **options):
-        try:
-            report = recon_day_report(options["day"], org_id=options["org"])
-        except ValueError as exc:
-            raise CommandError(f"bad --day: {exc}") from exc
-        for org in report["orgs"]:
-            self.stdout.write(
-                f"{org['org_id']} db={org['db_rows']} dlq={org['dlq_rows']} "
-                f"accounted={org['accounted_pct']}% alerts={len(org['alerts'])} "
-                f"reasons={json.dumps(org['by_reason'], sort_keys=True)}"
-            )
+    def handle(self, *args, **options):
+        day = date.fromisoformat(options["day"]) if options["day"] else timezone.now().date()
+        qs = Organization.objects.using(admin_alias()).order_by("created_at")
+        if options["org_id"]:
+            qs = qs.filter(org_id=options["org_id"])
+        reports = []
+        for org in qs:
+            with tenant_context(org.org_id):
+                reports.append(daily_reconciliation(str(org.org_id), target_day=day))
+        self.stdout.write(json.dumps(reports, indent=2))
