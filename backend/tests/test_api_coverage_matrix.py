@@ -65,6 +65,7 @@ def test_telemetry_ws_consumers_and_exports_coverage(api_client, org_factory, us
     assert api_client.get(f"/api/v1/slots/{slot.id}/telemetry/latest/", **h_owner).status_code == 404
 
     # Corrupt stream entry quarantined to DLQ + xacked; poison entry max_deliveries quarantined
+    assert ingest_stream_entries([], redis_client=redis_mock) == {"inserted": 0, "acked": 0, "dlq": 0}
     bad_ingest = ingest_stream_entries(
         [("1-0", {"org_id": str(org.org_id), "slot_id": slot.id, "ts": "bad-int", "m": "{}"})],
         redis_client=redis_mock,
@@ -660,13 +661,13 @@ def test_alerts_thresholds_mutes_subscriptions_and_exports_coverage(api_client, 
         api_client.post(f"/api/v1/alerts/{alert.alert_id}/acknowledge/", {"note": "on it"}, **op_h, format="json").status_code
         == 200
     )
-    assert api_client.post(f"/api/v1/alerts/{alert.alert_id}/acknowledge/", {}, **op_h, format="json").status_code == 409
     assert (
         api_client.post(
             f"/api/v1/alerts/{alert.alert_id}/resolve/", {"reason": "door closed"}, **op_h, format="json"
         ).status_code
         == 200
     )
+    assert api_client.post(f"/api/v1/alerts/{alert.alert_id}/acknowledge/", {}, **op_h, format="json").status_code == 409
     assert api_client.post(f"/api/v1/alerts/{uuid.uuid4()}/resolve/", {}, **op_h, format="json").status_code == 404
 
 
@@ -814,10 +815,19 @@ def test_accounts_members_scopes_platform_and_support_coverage(api_client, org_f
         == 200
     )
 
+    assert (
+        api_client.post(
+            "/api/v1/platform/support/tasks/dispatch/",
+            {"task": "unknown", "reason": "bad"},
+            **supp_sess_h,
+            format="json",
+        ).status_code
+        == 400
+    )
     for task_payload in (
         {"task": "rebuild_slot_cache", "slot_id": slot["id"], "reason": "refresh"},
         {"task": "rebuild_threshold_cache", "reason": "sync"},
         {"task": "trigger_los_watchdog", "reason": "check"},
     ):
-        r = api_client.post("/api/v1/platform/support/tasks/", task_payload, **supp_sess_h, format="json")
+        r = api_client.post("/api/v1/platform/support/tasks/dispatch/", task_payload, **supp_sess_h, format="json")
         assert r.status_code == 202
