@@ -1,103 +1,121 @@
 #!/usr/bin/env python
-"""
-check_rls_parity.py — three-way RLS consistency guard (TASKS M1-06).
+"""Three-way RLS parity check across Parsense Django models, initdb/02_rls.sql, and migrations."""
 
-فارسی: این اسکریپت مطابقت سه‌گانه را چک می‌کند؛ اگر جدولی جا بیفتد یا اضافه
-شود با کد غیرصفر شکست می‌خورد تا هیچ انحرافی از داکیومت بی‌صدا رد نشود.
+from __future__ import annotations
 
-Sources that MUST agree on the tenant-scoped table set:
-  1. backend_docs/database.md        — every CREATE TABLE carrying org_id
-  2. initdb/02_rls.sql               — the ARRAY[...] bootstrap list
-  3. tenants/0002_rls_policies.py    — the frozen in-migration copy
-     + any later migration that enrols NEW tables (0006 = Phase-0 trio)
-     + the two hypertables whose RLS lives in telemetry/0002 (C-11)
-
-Usage:
-  python scripts/check_rls_parity.py [path/to/database.md]
-
-Exit codes: 0 = all three agree; 1 = drift (details printed).
-"""
-
+import ast
 import re
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_DOC = Path(r"M:/projects/poultry/backend_docs/database.md")
-FALLBACK_DOCS = [
-    REPO.parent / "poultry" / "backend_docs" / "database.md",
-    DEFAULT_DOC,
-]
+
 HYPERTABLES_RLS_IN_TELEMETRY = {"metric_hourly_aggregates"}
-COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS = {"saloon_telemetry"}
+COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS = {"sensor_telemetry"}
+
+KNOWN_GLOBAL_TABLES = {
+    "accounts_user",
+    "platform_staff_mfa",
+    "user_sessions",
+    "device_units",
+    "sensor_metric_types",
+    "system_configuration",
+    "mqtt_device_credentials",
+    "mqtt_acl_rules",
+    "platform_audit_logs",
+}
 
 
-def doc_tenant_tables(doc_path: Path) -> set[str]:
-    """Tables in database.md whose DDL block contains an org_id column."""
-    text = doc_path.read_text(encoding="utf-8")
-    tables: set[str] = set()
-    for m in re.finditer(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)\s*\((.*?)\n\);", text, re.S):
-        name, body = m.group(1), m.group(2)
-        if re.search(r"^\s*org_id\b", body, re.M):
-            tables.add(name)
-    return tables
+def _extract_class_db_table(cls: ast.ClassDef) -> str | None:
+    for node in cls.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Meta":
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign):
+                    for t in stmt.targets:
+                        if isinstance(t, ast.Name) and t.id == "db_table":
+                            if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                                return stmt.value.value
+    return None
+
+
+def _class_has_org_column(cls: ast.ClassDef) -> bool:
+    for node in cls.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id in {"org", "org_id"}:
+                    return True
+    return False
+
+
+def model_tenant_tables() -> tuple[set[str], set[str]]:
+    """Return `(tenant_tables, global_tables)` parsed cleanly from `backend/apps/*/models.py`."""
+    tenant_tables: set[str] = set()
+    global_tables: set[str] = set()
+    for path in sorted((REPO / "backend" / "apps").glob("*/models.py")):
+        tree = ast.parse(path.read_text("utf-8"), filename=str(path))
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            db_table = _extract_class_db_table(node)
+            if not db_table:
+                continue
+            if _class_has_org_column(node):
+                tenant_tables.add(db_table)
+            else:
+                global_tables.add(db_table)
+    return tenant_tables, global_tables
 
 
 def initdb_rls_list() -> set[str]:
     text = (REPO / "initdb" / "02_rls.sql").read_text(encoding="utf-8")
     block = re.search(r"ARRAY\[(.*?)\];", text, re.S).group(1)
-    # Hypertables are absent from the bootstrap list BY DESIGN (C-11: their
-    # RLS ships inside telemetry/0002 before any columnstore setup).
     return set(re.findall(r"'(\w+)'", block)) | HYPERTABLES_RLS_IN_TELEMETRY
 
 
 def migration_rls_list() -> set[str]:
-    """The policy table set as the MIGRATIONS apply it.
-
-    0002 is the frozen base list. Later migrations legitimately enrol NEW
-    tables (0006 is the Phase-0 provisioning trio) — they are part of the same
-    union, so the guard stays a true 1:1 against database.md rather than
-    silently ignoring everything added after 0002.
-    """
-    migrations_dir = REPO / "backend" / "apps" / "tenants" / "migrations"
-    tables: set[str] = set()
-    for name in ("0002_rls_policies.py", "0006_rls_phase0_tables.py"):
-        path = migrations_dir / name
-        if not path.exists():
-            continue
-        text = path.read_text(encoding="utf-8")
-        for block in re.findall(r"ARRAY\[(.*?)\];", text, re.S):
-            tables |= set(re.findall(r"'(\w+)'", block))
-    return tables | HYPERTABLES_RLS_IN_TELEMETRY
+    path = REPO / "backend" / "apps" / "tenants" / "migrations" / "0002_rls_policies.py"
+    text = path.read_text(encoding="utf-8")
+    block = re.search(r"ARRAY\[(.*?)\];", text, re.S).group(1)
+    return set(re.findall(r"'(\w+)'", block)) | HYPERTABLES_RLS_IN_TELEMETRY
 
 
 def main() -> int:
-    doc_path = Path(sys.argv[1]) if len(sys.argv[1:]) >= 1 else next(p for p in FALLBACK_DOCS if p.exists())
-    all_doc_org_tables = doc_tenant_tables(doc_path)
-    expected = all_doc_org_tables - COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS
-    sources = {
-        "initdb/02_rls.sql": initdb_rls_list(),
-        "tenants/0002_rls_policies.py (+hypertables)": migration_rls_list(),
-    }
+    model_tenants, model_globals = model_tenant_tables()
+    expected = model_tenants - COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS
+    initdb_set = initdb_rls_list()
+    mig_set = migration_rls_list()
+
     ok = True
-    if not COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS.issubset(all_doc_org_tables):
+    if not COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS.issubset(model_tenants):
+        ok = False
+        print(f"MISSING C-11 exempt tables from models: {sorted(COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS - model_tenants)}")
+
+    if model_globals != KNOWN_GLOBAL_TABLES:
         ok = False
         print(
-            f"DRIFT in COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS: "
-            f"{sorted(COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS - all_doc_org_tables)} not in database.md"
+            f"DRIFT in global org-less tables:\n"
+            f"  extra  : {sorted(model_globals - KNOWN_GLOBAL_TABLES)}\n"
+            f"  missing: {sorted(KNOWN_GLOBAL_TABLES - model_globals)}"
         )
-    print(
-        f"database.md org-scoped tables: {len(all_doc_org_tables)} "
-        f"(RLS-enforced: {len(expected)}, C-11 compressed exempt: {sorted(COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS)})"
-    )
-    for label, actual in sources.items():
-        missing, extra = expected - actual, actual - expected
-        if missing or extra or len(actual) != len(expected):
+
+    for label, actual in (
+        ("initdb/02_rls.sql", initdb_set),
+        ("tenants/0002_rls_policies.py", mig_set),
+    ):
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        if missing or extra:
             ok = False
-            print(f"DRIFT vs {label}: missing={sorted(missing)} extra={sorted(extra)} ({len(actual)} entries)")
-        else:
-            print(f"OK vs {label}: {len(actual)} tables, 1:1 match")
-    return 0 if ok else 1
+            print(f"DRIFT in {label}:\n  missing: {missing}\n  extra  : {extra}")
+
+    if ok:
+        print(
+            f"RLS PARITY OK: {len(expected)} enforced tenant tables, "
+            f"{len(COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS)} C-11 exempt ({sorted(COMPRESSED_HYPERTABLES_EXEMPT_FROM_RLS)}), "
+            f"{len(model_globals)} global org-less tables."
+        )
+        return 0
+    return 1
 
 
 if __name__ == "__main__":

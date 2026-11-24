@@ -7,7 +7,7 @@
 # separate DR §4 daily check (last archived segment < 1 h old).
 #
 # VPS crontab (root):
-#   0 3 * * 0 /opt/morghdari/scripts/walg_base_backup.sh >> /var/log/morghdari/walg.log 2>&1
+#   0 3 * * 0 /opt/parsense/scripts/walg_base_backup.sh >> /var/log/parsense/walg.log 2>&1
 # Rehearsal (laptop — MinIO target):
 #   REHEARSAL=1 scripts/walg_base_backup.sh
 
@@ -15,7 +15,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-CONTAINER="${CONTAINER:-morghdari-postgres}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
 
 # BUG-15 (QA 19.3): as committed, wal-g connected as the OS user inside the
 # container (root) -> FATAL: role "root" does not exist. wal-g needs the
@@ -29,9 +29,9 @@ if [[ -f .env ]]; then
   . ./.env
   set +a
 fi
-: "${PGUSER:=${POSTGRES_ADMIN_USER:-morghdari_admin}}"
+: "${PGUSER:=${POSTGRES_ADMIN_USER:-parsense_admin}}"
 : "${PGPASSWORD:=${POSTGRES_ADMIN_PASSWORD:-}}"
-: "${PGDATABASE:=${POSTGRES_DB:-${DATABASE_NAME:-morghdari}}}"
+: "${PGDATABASE:=${POSTGRES_DB:-${DATABASE_NAME:-parsense}}}"
 if [[ -z "$PGPASSWORD" ]]; then
   echo "!! wal-g needs PGPASSWORD (or POSTGRES_ADMIN_PASSWORD in .env)" >&2
   exit 1

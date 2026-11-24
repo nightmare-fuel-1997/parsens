@@ -31,7 +31,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND="$ROOT/backend"
 PY="$BACKEND/.venv/Scripts/python.exe"
-DB_URL="postgres://morghdari_dev:dev_password_only@localhost:5432/morghdari_dev"
+DB_URL="postgres://parsense_dev:dev_password_only@localhost:5432/parsense_dev"
 MANIFEST=""
 EMQX_CONTAINER="poultry_the_main_by_ai-emqx-1"
 
@@ -67,7 +67,7 @@ if [ "${1:-}" = "--stop" ]; then
   stop_component 'simulate_farm' 'farm simulator'
   stop_component ' -A config worker' 'celery worker'
   stop_component ' -A config beat' 'celery beat'
-  stop_component 'morghdari.subscriber' 'MQTT subscriber'
+  stop_component 'parsense.subscriber' 'MQTT subscriber'
   rm -f "$BACKEND"/dev-stack-*.pid
   log "backend + simulator + subscriber + celery worker/beat stopped (EMQX container kept — 'docker stop $EMQX_CONTAINER' to remove)"
   exit 0
@@ -229,7 +229,7 @@ else
   log "starting MQTT subscriber (demo-subscriber-01; log: backend/dev-subscriber.log)"
   (cd "$BACKEND" && DATABASE_URL="$DB_URL" REDIS_URL="redis://:dev_redis_password@localhost:6379" \
     SUBSCRIBER_CLIENT_ID="demo-subscriber-01" MQTT_USERNAME="demo-sub" MQTT_PASSWORD="devpass" PYTHONUNBUFFERED=1 \
-    nohup "$PY" -m morghdari.subscriber > dev-subscriber.log 2>&1 &
+    nohup "$PY" -m parsense.subscriber > dev-subscriber.log 2>&1 &
   echo $! > "$BACKEND/dev-stack-subscriber.pid")
 fi
 

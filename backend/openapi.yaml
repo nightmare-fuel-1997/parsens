@@ -1,0 +1,571 @@
+openapi: 3.0.3
+info:
+  title: Parsense Environmental Monitoring API
+  version: 1.0.0
+  description: >
+    Multi-tenant B2B IoT environmental monitoring platform (temperature,
+    humidity, auto-discovered pressure) with direct STM32+4G MQTT sensor packs,
+    FORCE RLS isolation, dual password/OTP authentication, and Jalali exports.
+servers:
+  - url: /
+    description: Current Parsense Server
+security:
+  - BearerAuth: []
+tags:
+  - name: Authentication
+  - name: Org Management
+  - name: Groups & Sensor Slots
+  - name: Telemetry
+  - name: Provisioning & Commands
+  - name: Alerts
+  - name: Ops & Monitoring
+  - name: Platform
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorEnvelope:
+      type: object
+      properties:
+        error:
+          type: string
+        detail:
+          type: string
+paths:
+  /api/v1/auth/login/:
+    post:
+      tags: [Authentication]
+      operationId: login
+      security: []
+      responses:
+        "200": { description: Token pair + user profile }
+        "401": { description: Unauthorized }
+        "403": { description: Staff MFA required }
+  /api/v1/auth/otp/request/:
+    post:
+      tags: [Authentication]
+      operationId: request_login_otp
+      security: []
+      responses:
+        "200": { description: OTP dispatched }
+  /api/v1/auth/otp/verify/:
+    post:
+      tags: [Authentication]
+      operationId: verify_login_otp
+      security: []
+      responses:
+        "200": { description: Token pair + user profile }
+  /api/v1/auth/token/refresh/:
+    post:
+      tags: [Authentication]
+      operationId: refresh_token
+      security: []
+      responses:
+        "200": { description: Fresh access token }
+  /api/v1/auth/orgs/:
+    get:
+      tags: [Authentication]
+      operationId: list_user_orgs
+      responses:
+        "200": { description: Active organization memberships }
+  /api/v1/auth/switch-org/:
+    post:
+      tags: [Authentication]
+      operationId: switch_org
+      responses:
+        "200": { description: Switched org token pair }
+  /api/v1/auth/mfa/setup/:
+    post:
+      tags: [Platform]
+      operationId: setup_staff_mfa
+      responses:
+        "200": { description: Unconfirmed TOTP secret + otpauth URI }
+  /api/v1/auth/mfa/confirm/:
+    post:
+      tags: [Platform]
+      operationId: confirm_staff_mfa
+      responses:
+        "200": { description: TOTP confirmed }
+  /api/v1/auth/password/change/:
+    post:
+      tags: [Authentication]
+      operationId: change_password
+      responses:
+        "200": { description: Password updated }
+  /api/v1/auth/sessions/:
+    get:
+      tags: [Authentication]
+      operationId: list_user_sessions
+      responses:
+        "200": { description: Active & revoked sessions }
+  /api/v1/auth/sessions/{session_id}/:
+    delete:
+      tags: [Authentication]
+      operationId: revoke_user_session
+      responses:
+        "200": { description: Session revoked }
+  /api/v1/org/members/:
+    get:
+      tags: [Org Management]
+      operationId: list_org_members
+      responses:
+        "200": { description: Member list }
+    post:
+      tags: [Org Management]
+      operationId: invite_org_member
+      responses:
+        "201": { description: Member added }
+  /api/v1/org/members/{member_id}/:
+    patch:
+      tags: [Org Management]
+      operationId: update_org_member_role
+      responses:
+        "200": { description: Member role updated }
+  /api/v1/org/members/{member_id}/deactivate/:
+    post:
+      tags: [Org Management]
+      operationId: deactivate_org_member
+      responses:
+        "200": { description: Member deactivated }
+  /api/v1/org/members/{member_id}/scopes/:
+    get:
+      tags: [Org Management]
+      operationId: list_member_scopes
+      responses:
+        "200": { description: Member scopes }
+    put:
+      tags: [Org Management]
+      operationId: replace_member_scopes
+      responses:
+        "200": { description: Member scopes replaced }
+  /api/v1/groups/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: list_sensor_groups
+      responses:
+        "200": { description: Sensor groups }
+    post:
+      tags: [Groups & Sensor Slots]
+      operationId: create_sensor_group
+      responses:
+        "201": { description: Created }
+  /api/v1/groups/{group_id}/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: get_sensor_group
+      responses:
+        "200": { description: Group details }
+    patch:
+      tags: [Groups & Sensor Slots]
+      operationId: update_sensor_group
+      responses:
+        "200": { description: Updated }
+    delete:
+      tags: [Groups & Sensor Slots]
+      operationId: delete_sensor_group
+      responses:
+        "204": { description: Deleted }
+  /api/v1/slots/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: list_sensor_slots
+      responses:
+        "200": { description: Sensor slots }
+    post:
+      tags: [Groups & Sensor Slots]
+      operationId: create_sensor_slot
+      responses:
+        "201": { description: Created }
+  /api/v1/slots/{slot_id}/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: get_sensor_slot
+      responses:
+        "200": { description: Slot details }
+    patch:
+      tags: [Groups & Sensor Slots]
+      operationId: update_sensor_slot
+      responses:
+        "200": { description: Updated }
+    delete:
+      tags: [Groups & Sensor Slots]
+      operationId: delete_sensor_slot
+      responses:
+        "204": { description: Deleted }
+  /api/v1/slots/{slot_id}/roc-config/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: get_slot_roc_config
+      responses:
+        "200": { description: Effective RoC config }
+    put:
+      tags: [Groups & Sensor Slots]
+      operationId: update_slot_roc_config
+      responses:
+        "200": { description: Updated & published }
+  /api/v1/slots/{slot_id}/hardware-history/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: get_slot_hardware_history
+      responses:
+        "200": { description: Physical hardware unit swap timeline }
+  /api/v1/slots/{slot_id}/replace-unit/:
+    post:
+      tags: [Groups & Sensor Slots]
+      operationId: replace_slot_unit
+      responses:
+        "200": { description: Hardware swapped cleanly }
+  /api/v1/slots/{slot_id}/photos/:
+    get:
+      tags: [Groups & Sensor Slots]
+      operationId: list_slot_photos
+      responses:
+        "200": { description: Slot photos }
+    post:
+      tags: [Groups & Sensor Slots]
+      operationId: upload_slot_photo
+      responses:
+        "201": { description: Uploaded }
+  /api/v1/slots/{slot_id}/photos/{photo_id}/:
+    delete:
+      tags: [Groups & Sensor Slots]
+      operationId: delete_slot_photo
+      responses:
+        "204": { description: Deleted }
+  /api/v1/slots/{slot_id}/commands/:
+    get:
+      tags: [Provisioning & Commands]
+      operationId: list_slot_commands
+      responses:
+        "200": { description: Slot commands }
+    post:
+      tags: [Provisioning & Commands]
+      operationId: issue_slot_command
+      responses:
+        "201": { description: Command issued }
+  /api/v1/slots/{slot_id}/diagnostics/:
+    get:
+      tags: [Provisioning & Commands]
+      operationId: get_slot_diagnostics
+      responses:
+        "200": { description: Latest DIAG snapshot }
+    post:
+      tags: [Provisioning & Commands]
+      operationId: trigger_slot_diagnostics
+      responses:
+        "202": { description: DIAG command dispatched }
+  /api/v1/slots/{slot_id}/reboot/:
+    post:
+      tags: [Provisioning & Commands]
+      operationId: reboot_slot_device
+      responses:
+        "202": { description: REBOOT command dispatched }
+  /api/v1/slots/{slot_id}/desired-config/:
+    get:
+      tags: [Provisioning & Commands]
+      operationId: get_slot_desired_config
+      responses:
+        "200": { description: Config summary }
+    post:
+      tags: [Provisioning & Commands]
+      operationId: push_slot_desired_config
+      responses:
+        "200": { description: Config published }
+  /api/v1/slots/{slot_id}/suspend/:
+    post:
+      tags: [Provisioning & Commands]
+      operationId: suspend_slot
+      responses:
+        "200": { description: Slot suspended }
+  /api/v1/slots/{slot_id}/resume/:
+    post:
+      tags: [Provisioning & Commands]
+      operationId: resume_slot
+      responses:
+        "200": { description: Slot resumed }
+  /api/v1/slots/{slot_id}/telemetry/:
+    get:
+      tags: [Telemetry]
+      operationId: slot_telemetry_history
+      responses:
+        "200": { description: Telemetry points }
+  /api/v1/slots/{slot_id}/telemetry/latest/:
+    get:
+      tags: [Telemetry]
+      operationId: slot_telemetry_latest
+      responses:
+        "200": { description: Latest telemetry point }
+  /api/v1/slots/{slot_id}/telemetry/aggregates/:
+    get:
+      tags: [Telemetry]
+      operationId: slot_telemetry_aggregates
+      responses:
+        "200": { description: Hourly aggregates }
+  /api/v1/slots/{slot_id}/telemetry/export/:
+    get:
+      tags: [Telemetry]
+      operationId: export_slot_telemetry
+      responses:
+        "200": { description: CSV or XLSX export with Jalali timestamps }
+  /api/v1/telemetry/metrics/:
+    get:
+      tags: [Telemetry]
+      operationId: list_metric_types
+      responses:
+        "200": { description: Metric catalog }
+  /api/v1/provisioning/requests/:
+    get:
+      tags: [Provisioning & Commands]
+      operationId: list_installation_requests
+      responses:
+        "200": { description: Installation requests }
+    post:
+      tags: [Provisioning & Commands]
+      operationId: create_installation_request
+      responses:
+        "201": { description: Request submitted }
+  /api/v1/provisioning/requests/{request_id}/review/:
+    post:
+      tags: [Platform]
+      operationId: review_installation_request
+      responses:
+        "200": { description: Reviewed }
+  /api/v1/provisioning/jobs/:
+    get:
+      tags: [Platform]
+      operationId: list_installation_jobs
+      responses:
+        "200": { description: Installer jobs }
+  /api/v1/provisioning/jobs/{job_id}/session/:
+    post:
+      tags: [Platform]
+      operationId: open_installer_session
+      responses:
+        "200": { description: 15m scoped installer token }
+  /api/v1/provisioning/jobs/{job_id}/bind/:
+    post:
+      tags: [Platform]
+      operationId: bind_unit_in_installer_job
+      responses:
+        "200": { description: Unit bound to SensorSlot }
+  /api/v1/provisioning/jobs/{job_id}/submit/:
+    post:
+      tags: [Platform]
+      operationId: submit_installer_job
+      responses:
+        "200": { description: Job completed }
+  /api/v1/alerts/:
+    get:
+      tags: [Alerts]
+      operationId: list_alerts
+      responses:
+        "200": { description: Alert feed }
+  /api/v1/alerts/export/:
+    get:
+      tags: [Alerts]
+      operationId: export_alerts
+      responses:
+        "200": { description: CSV or XLSX alerts export with Jalali dates }
+  /api/v1/alerts/{alert_id}/acknowledge/:
+    post:
+      tags: [Alerts]
+      operationId: acknowledge_alert
+      responses:
+        "200": { description: Acknowledged }
+  /api/v1/alerts/{alert_id}/resolve/:
+    post:
+      tags: [Alerts]
+      operationId: resolve_alert
+      responses:
+        "200": { description: Resolved }
+  /api/v1/thresholds/:
+    get:
+      tags: [Alerts]
+      operationId: list_thresholds
+      responses:
+        "200": { description: Threshold rules }
+    post:
+      tags: [Alerts]
+      operationId: upsert_slot_threshold
+      responses:
+        "200": { description: Threshold saved }
+  /api/v1/thresholds/{rule_id}/:
+    patch:
+      tags: [Alerts]
+      operationId: update_threshold
+      responses:
+        "200": { description: Updated }
+    delete:
+      tags: [Alerts]
+      operationId: delete_threshold
+      responses:
+        "204": { description: Deleted }
+  /api/v1/threshold-profiles/:
+    get:
+      tags: [Alerts]
+      operationId: list_threshold_profiles
+      responses:
+        "200": { description: Profiles }
+    post:
+      tags: [Alerts]
+      operationId: create_threshold_profile
+      responses:
+        "201": { description: Created }
+  /api/v1/slots/{slot_id}/threshold-profile/:
+    put:
+      tags: [Alerts]
+      operationId: apply_slot_threshold_profile
+      responses:
+        "200": { description: Profile applied }
+  /api/v1/mutes/:
+    get:
+      tags: [Alerts]
+      operationId: list_maintenance_mutes
+      responses:
+        "200": { description: Mutes }
+    post:
+      tags: [Alerts]
+      operationId: create_maintenance_mute
+      responses:
+        "201": { description: Mute created }
+  /api/v1/mutes/{mute_id}/:
+    delete:
+      tags: [Alerts]
+      operationId: delete_maintenance_mute
+      responses:
+        "204": { description: Mute deleted }
+  /api/v1/alert-subscriptions/:
+    get:
+      tags: [Alerts]
+      operationId: list_alert_subscriptions
+      responses:
+        "200": { description: Subscriptions }
+    post:
+      tags: [Alerts]
+      operationId: create_alert_subscription
+      responses:
+        "201": { description: Subscription created }
+  /api/v1/alert-subscriptions/{sub_id}/:
+    delete:
+      tags: [Alerts]
+      operationId: delete_alert_subscription
+      responses:
+        "204": { description: Deleted }
+  /api/v1/audit-logs/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: list_audit_logs
+      responses:
+        "200": { description: Audit logs }
+  /api/v1/reconciliation/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: daily_reconciliation
+      responses:
+        "200": { description: Daily reconciliation summary }
+  /api/v1/health/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: health_check
+      security: []
+      responses:
+        "200": { description: Healthy }
+  /api/v1/hardware/time/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: hardware_time
+      security: []
+      responses:
+        "200": { description: UTC epoch timestamp }
+  /api/v1/status/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: status_page
+      security: []
+      responses:
+        "200": { description: Platform operational status }
+  /api/v1/metrics/:
+    get:
+      tags: [Ops & Monitoring]
+      operationId: api_v1_metrics_retrieve
+      security: []
+      responses:
+        "200": { description: Prometheus exposition format }
+  /api/v1/platform/orgs/:
+    get:
+      tags: [Platform]
+      operationId: platform_list_orgs
+      responses:
+        "200": { description: Tenant organizations }
+    post:
+      tags: [Platform]
+      operationId: platform_create_org
+      responses:
+        "201": { description: Organization created }
+  /api/v1/platform/orgs/{org_id}/:
+    get:
+      tags: [Platform]
+      operationId: platform_get_org
+      responses:
+        "200": { description: Organization detail }
+    patch:
+      tags: [Platform]
+      operationId: platform_update_org
+      responses:
+        "200": { description: Organization updated }
+  /api/v1/platform/support/session/:
+    post:
+      tags: [Platform]
+      operationId: open_support_session
+      responses:
+        "200": { description: Audited support session opened }
+  /api/v1/platform/support/slots/{slot_id}/provisioning/:
+    post:
+      tags: [Platform]
+      operationId: support_slot_provisioning
+      responses:
+        "200": { description: Slot suspended/resumed }
+  /api/v1/platform/support/alerts/{alert_id}/force-resolve/:
+    post:
+      tags: [Platform]
+      operationId: support_alert_force_resolve
+      responses:
+        "200": { description: Alert force-resolved }
+  /api/v1/platform/support/tasks/dispatch/:
+    post:
+      tags: [Platform]
+      operationId: support_task_dispatch
+      responses:
+        "202": { description: Maintenance task dispatched }
+  /api/v1/platform/devices/units/:
+    get:
+      tags: [Platform]
+      operationId: list_device_units
+      responses:
+        "200": { description: Factory unit inventory }
+    post:
+      tags: [Platform]
+      operationId: register_device_unit
+      responses:
+        "201": { description: Registered }
+  /api/v1/platform/devices/units/{unit_id}/credential/:
+    post:
+      tags: [Platform]
+      operationId: rotate_unit_credential
+      responses:
+        "200": { description: Rotated credential }
+  /api/v1/platform/devices/units/{unit_id}/claim-code/:
+    post:
+      tags: [Platform]
+      operationId: reissue_unit_claim_code
+      responses:
+        "200": { description: New claim code }
+  /api/v1/platform/devices/units/{unit_id}/retire/:
+    post:
+      tags: [Platform]
+      operationId: retire_device_unit
+      responses:
+        "200": { description: Unit retired }

@@ -7,7 +7,7 @@
 # Where the settings come from (first one wins):
 #   1. environment variables   (CERTIFICATE_EMAIL=... sudo -E / sudo VAR=value ...)
 #   2. the repo's .env file    (recommended - the same file the stack reads)
-#   3. built-in defaults       (api.morghdari.com / mqtt.morghdari.com)
+#   3. built-in defaults       (api.parsense.com / mqtt.parsense.com)
 #
 # Usage:
 #   sudo bash scripts/tls_issue_vps.sh              # normal run (reads .env)
@@ -23,7 +23,7 @@
 #      The script now sources the repo .env (like prod_bootstrap.sh and
 #      walg_base_backup.sh already do), so the value lives in one place and
 #      survives sudo.
-#   2. Location-independent: the old `cd /opt/morghdari` broke any clone at
+#   2. Location-independent: the old `cd /opt/parsense` broke any clone at
 #      another path. The repo root is derived from this script's own path.
 #   3. `certs/` is git-ignored, so a fresh clone lacks it and the post-issuance
 #      `cp ... certs/...` failed. It is created now.
@@ -55,17 +55,17 @@ if [ -f "$REPO_ROOT/.env" ]; then
 fi
 
 EMAIL="${_CLI_EMAIL:-${CERTIFICATE_EMAIL:-}}"
-PRIMARY_DOMAIN="${_CLI_PRIMARY:-${PRIMARY_DOMAIN:-api.morghdari.com}}"
+PRIMARY_DOMAIN="${_CLI_PRIMARY:-${PRIMARY_DOMAIN:-api.parsense.com}}"
 if [ "$_CLI_MQTT" != "__UNSET__" ]; then
   MQTT_DOMAIN="$_CLI_MQTT"
 else
-  MQTT_DOMAIN="${MQTT_DOMAIN-mqtt.morghdari.com}"
+  MQTT_DOMAIN="${MQTT_DOMAIN-mqtt.parsense.com}"
 fi
 
 DRY_RUN="${DRY_RUN:-0}"
 WEBROOT="$REPO_ROOT/certbot-www"
 LIVE_DIR="/etc/letsencrypt/live/$PRIMARY_DOMAIN"
-ACME_CONTAINER="morghdari-acme-webroot"
+ACME_CONTAINER="parsense-acme-webroot"
 DNS_FAIL=0
 
 if [ -n "$MQTT_DOMAIN" ]; then

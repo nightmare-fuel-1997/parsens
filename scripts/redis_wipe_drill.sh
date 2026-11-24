@@ -22,14 +22,14 @@
 
 set -euo pipefail
 
-COMPOSE_BASE="docker compose -p morghdari"
+COMPOSE_BASE="docker compose -p parsense"
 if [[ "${REHEARSAL:-0}" == "1" ]]; then
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml -f docker-compose.rehearsal.yml)
 else
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml)
 fi
-REDIS_VOLUME="${REDIS_VOLUME:-morghdari_redis_data}"
-REDIS_CONTAINER="${REDIS_CONTAINER:-morghdari-redis}"
+REDIS_VOLUME="${REDIS_VOLUME:-parsense_redis_data}"
+REDIS_CONTAINER="${REDIS_CONTAINER:-parsense-redis}"
 WORKER_SVC="${WORKER_SVC:-celery-worker}"
 INJECT_BREACH="${INJECT_BREACH:-1}"
 RTO_TARGET_MINS="${RTO_TARGET_MINS:-15}"

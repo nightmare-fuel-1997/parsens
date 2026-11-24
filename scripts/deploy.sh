@@ -2,10 +2,10 @@
 # deploy.sh — one-command deploy AND rollback (M7-09, Mentor Plan 1.4: "rollback
 # you haven't drilled is fiction").
 #
-#   ./scripts/deploy.sh <tag>          # deploy ghcr.io/morghdari/backend:<tag>
+#   ./scripts/deploy.sh <tag>          # deploy ghcr.io/parsense/backend:<tag>
 #   ./scripts/deploy.sh <prev-tag>     # rollback = the same one command
 #
-# Mechanics: the prod compose pins image ghcr.io/morghdari/backend:${MORGHDARI_TAG};
+# Mechanics: the prod compose pins image ghcr.io/parsense/backend:${PARSENSE_TAG};
 # a shell env var overrides the .env file, so this script never mutates .env
 # (secrets stay put). After `up -d` it gates on container health; if the gate
 # fails it redeploys the previous tag AUTOMATICALLY and exits non-zero — at 3am
@@ -23,7 +23,7 @@ if [[ -z "$TAG" ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-COMPOSE=(-p morghdari --env-file .env -f docker-compose.prod.yml)
+COMPOSE=(-p parsense --env-file .env -f docker-compose.prod.yml)
 # 2026-10-24 (first real drill of this script): the VPS has NO registry — the
 # images are built locally from the tree and deployed by tag. Without this
 # override compose has no build context for the app services, so `up -d` on a
@@ -44,9 +44,9 @@ APP_SERVICES=(daphne celery-worker celery-beat subscriber-01 subscriber-02)
 # name). An app-tier deploy must never touch infra; a DB upgrade is its own,
 # deliberate operation.
 UP_FLAGS=(--no-build --no-deps)
-ALL_CONTAINERS=(morghdari-nginx morghdari-emqx morghdari-redis morghdari-postgres
-                morghdari-daphne morghdari-celery-worker morghdari-celery-beat
-                morghdari-subscriber-01 morghdari-subscriber-02)
+ALL_CONTAINERS=(parsense-nginx parsense-emqx parsense-redis parsense-postgres
+                parsense-daphne parsense-celery-worker parsense-celery-beat
+                parsense-subscriber-01 parsense-subscriber-02)
 
 STATE_FILE=".deploy_tag"
 PREV=""
@@ -82,17 +82,17 @@ reload_nginx() {
   # Always returns 0: a reload hiccup must never mask the deploy result.
   # فارسی: بعد از هر up -d، nginx ریلود میشود تا آدرسِ تازهٔ کانتینرها را
   # حل کند؛ وگرنه ترافیک API/WS تا ابد 502 میدهد.
-  docker exec morghdari-nginx nginx -s reload 2>/dev/null \
+  docker exec parsense-nginx nginx -s reload 2>/dev/null \
     || echo "!! nginx reload skipped (container down?)" >&2
   return 0
 }
 
 echo "==> deploying tag: $TAG (previous: ${PREV:-<none recorded>})"
-if ! MORGHDARI_TAG="$TAG" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}"; then
+if ! PARSENSE_TAG="$TAG" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}"; then
   echo "!! compose up failed for tag $TAG" >&2
   if [[ -n "$PREV" ]]; then
     echo "==> rolling back to $PREV" >&2
-    MORGHDARI_TAG="$PREV" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}"
+    PARSENSE_TAG="$PREV" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}"
     reload_nginx
   fi
   exit 1
@@ -112,7 +112,7 @@ if [[ -z "$PREV" ]]; then
   exit 1
 fi
 echo "==> AUTOMATIC ROLLBACK to $PREV" >&2
-if MORGHDARI_TAG="$PREV" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}" && reload_nginx && gate; then
+if PARSENSE_TAG="$PREV" docker compose "${COMPOSE[@]}" up -d "${UP_FLAGS[@]}" "${APP_SERVICES[@]}" && reload_nginx && gate; then
   echo "==> ROLLED BACK: stack healthy again on $PREV"
   exit 1   # deploy failed even though rollback succeeded — loud, always
 fi

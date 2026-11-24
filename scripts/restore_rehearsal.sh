@@ -4,18 +4,18 @@
 # → restarts. Run with the dump path as $1. Logs elapsed time (the DR drill log
 # wants RTO evidence, not just success).
 #
-#   REHEARSAL on the laptop:  scripts/restore_rehearsal.sh backups/postgres/morghdari_YYYYMMDD.dump
-#   VPS day:                  sudo scripts/restore_rehearsal.sh /backups/postgres/morghdari_YYYYMMDD.dump
+#   REHEARSAL on the laptop:  scripts/restore_rehearsal.sh backups/postgres/parsense_YYYYMMDD.dump
+#   VPS day:                  sudo scripts/restore_rehearsal.sh /backups/postgres/parsense_YYYYMMDD.dump
 
 set -euo pipefail
 
-DUMP="${1:?usage: restore_rehearsal.sh <path/to/morghdari_YYYYMMDD.dump>}"
-CONTAINER="${CONTAINER:-morghdari-postgres}"
-DB_NAME="${DB_NAME:-morghdari}"
-ADMIN_USER="${ADMIN_USER:-morghdari_admin}"
-APP_ROLE="${APP_ROLE:-morghdari_app}"
+DUMP="${1:?usage: restore_rehearsal.sh <path/to/parsense_YYYYMMDD.dump>}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
+DB_NAME="${DB_NAME:-parsense}"
+ADMIN_USER="${ADMIN_USER:-parsense_admin}"
+APP_ROLE="${APP_ROLE:-parsense_app}"
 COMPOSE_FILE="${COMPOSE_FILE:--f docker-compose.prod.yml}"
-PROJECT="${PROJECT:--p morghdari}"
+PROJECT="${PROJECT:--p parsense}"
 
 START=$(date +%s)
 
@@ -35,7 +35,7 @@ echo "== 3. TimescaleDB extension BEFORE pg_restore (superuser-only DDL)"
 docker exec -i "$CONTAINER" psql -U "$ADMIN_USER" -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
 
 echo "== 4. pg_restore (custom-format, as ADMIN — ownership in the dump is
-   morghdari_admin's, matching the live volume where migrations run as admin).
+   parsense_admin's, matching the live volume where migrations run as admin).
    The first rehearsal run used --role=$APP_ROLE and produced 838 ignored
    errors + ZERO tables: PG15+ gives the app role no CREATE on schema public,
    so every CREATE TABLE failed. GRANT statements inside the dump re-grant

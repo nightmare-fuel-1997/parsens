@@ -6,7 +6,7 @@
 # scripts/tls_issue_vps.sh, which bakes LIVE + CERTS for the deployment.
 # KEEP the copy targets in sync with the A7.1 names.
 #
-# Manual run (the defaults are the documented /opt/morghdari layout):
+# Manual run (the defaults are the documented /opt/parsense layout):
 #   LIVE=/etc/letsencrypt/live/<domain> CERTS=<repo>/certs bash scripts/reload-tls.sh
 #
 # 2026-09-16: LIVE and CERTS are overridable instead of hardcoded, and the
@@ -14,9 +14,9 @@
 # silently is an outage in 60 days, so the hook must not die on a missing dir.
 
 set -euo pipefail
-LIVE="${LIVE:-/etc/letsencrypt/live/api.morghdari.com}"
-CERTS="${CERTS:-/opt/morghdari/certs}"
-LOG="${LOG:-/var/log/morghdari/reload-tls.log}"
+LIVE="${LIVE:-/etc/letsencrypt/live/api.parsense.com}"
+CERTS="${CERTS:-/opt/parsense/certs}"
+LOG="${LOG:-/var/log/parsense/reload-tls.log}"
 
 mkdir -p "$CERTS" "$(dirname "$LOG")"
 
@@ -44,9 +44,9 @@ fi
 # Best-effort reloads (same philosophy as scripts/deploy.sh): the certificates
 # are already staged, so a container that happens to be down must not fail the
 # renewal hook and send certbot into a retry loop.
-docker exec morghdari-nginx nginx -s reload \
+docker exec parsense-nginx nginx -s reload \
   || echo "WARN: nginx reload failed (container down?); certificates are staged." >&2
-docker exec morghdari-emqx emqx ctl listeners restart ssl:default \
+docker exec parsense-emqx emqx ctl listeners restart ssl:default \
   || echo "WARN: EMQX listener restart failed (container down?); certificates are staged." >&2
 
 echo "$(date -Is) TLS renewed and hot-reloaded (nginx + emqx)" >> "$LOG"

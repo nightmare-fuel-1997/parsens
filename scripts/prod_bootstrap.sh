@@ -3,13 +3,13 @@
 # (run ONCE, after `manage.py migrate`, before `up -d` of the app services):
 #
 #   1. Role passwords: initdb/01_roles.sql creates emqx_auth and
-#      morghdari_exporter LOGIN with NO password (it cannot know the .env) —
+#      parsense_exporter LOGIN with NO password (it cannot know the .env) —
 #      set them from the hardened .env here.
 #   2. Table grants: migrations create the tables AFTER initdb ran, so the
 #      default-privilege grants in 01_roles.sql never covered them (the same
 #      drift the CI conftest fixed for test DBs). Grant now:
 #        - emqx_auth: SELECT on the mqtt tables (broker authn/authorizer reads)
-#        - morghdari_app: full DML on all tables + sequences (the request role)
+#        - parsense_app: full DML on all tables + sequences (the request role)
 #   3. Subscriber tier credentials (AU-SUBSCRIBER-N2): the N>=2 topology cannot
 #      connect through the postgresql authn chain without its service accounts.
 
@@ -24,18 +24,18 @@ source .env
 # docker-compose.rehearsal.yml publishes loopback ports and adds MinIO; it must
 # NEVER be used on the VPS.
 COMPOSE_OVERRIDE="${COMPOSE_OVERRIDE:--f docker-compose.vps.yml}"
-COMPOSE="docker compose -p morghdari -f docker-compose.prod.yml $COMPOSE_OVERRIDE"
+COMPOSE="docker compose -p parsense -f docker-compose.prod.yml $COMPOSE_OVERRIDE"
 PSQL="$COMPOSE exec -T postgres psql -U $POSTGRES_ADMIN_USER -d $DATABASE_NAME -v ON_ERROR_STOP=1"
 
 echo "== 1. role passwords (from .env, never hardcoded)"
-$PSQL -c "ALTER ROLE morghdari_app PASSWORD '$DATABASE_PASSWORD';"
+$PSQL -c "ALTER ROLE parsense_app PASSWORD '$DATABASE_PASSWORD';"
 $PSQL -c "ALTER ROLE emqx_auth PASSWORD '$EMQX_DB_PASSWORD';"
-$PSQL -c "ALTER ROLE morghdari_exporter PASSWORD '$POSTGRES_EXPORTER_PASSWORD';"
+$PSQL -c "ALTER ROLE parsense_exporter PASSWORD '$POSTGRES_EXPORTER_PASSWORD';"
 
 echo "== 2. grants (tables were created by migrations, after initdb)"
-$PSQL -c "GRANT USAGE ON SCHEMA public TO morghdari_app, emqx_auth, morghdari_exporter;"
-$PSQL -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO morghdari_app;"
-$PSQL -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO morghdari_app;"
+$PSQL -c "GRANT USAGE ON SCHEMA public TO parsense_app, emqx_auth, parsense_exporter;"
+$PSQL -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app;"
+$PSQL -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app;"
 # BUG-25 (VPS 2026-09-16/17, live on 82.115.17.252): migrations have not run
 # on a FRESH volume yet, so the mqtt tables do not exist and an unconditional
 # grant killed the whole bootstrap (set -e). Guard each table grant with
@@ -64,7 +64,7 @@ $$;
 SQL
 
 echo "== 3. subscriber tier credentials (shared-subscription group members)"
-# Runs as morghdari_admin: seeding PLATFORM infrastructure (org + slots)
+# Runs as parsense_admin: seeding PLATFORM infrastructure (org + slots)
 # through FORCE-RLS as the app role is correctly fail-closed — the admin role
 # (BYPASSRLS) is the sanctioned bootstrap path, same as migrate.
 run_seed () {  # client-id username password

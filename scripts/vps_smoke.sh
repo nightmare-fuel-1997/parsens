@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-COMPOSE="docker compose -p morghdari -f docker-compose.prod.yml -f docker-compose.vps.yml"
+COMPOSE="docker compose -p parsense -f docker-compose.prod.yml -f docker-compose.vps.yml"
 PASS=0
 FAIL=0
 

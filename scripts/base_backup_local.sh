@@ -12,14 +12,14 @@
 # WAL) so it is consistent without touching the running cluster's load.
 #
 # VPS crontab (root) — installed 2026-10-28:
-#   0 3 * * 0 /opt/morghdari/scripts/base_backup_local.sh >> /var/log/morghdari/base_backup.log 2>&1
+#   0 3 * * 0 /opt/parsense/scripts/base_backup_local.sh >> /var/log/parsense/base_backup.log 2>&1
 
 set -euo pipefail
 
-CONTAINER="${CONTAINER:-morghdari-postgres}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
 BASE_DIR="${BASE_DIR:-/backups/base}"
 WAL_DIR="${WAL_DIR:-/backups/wal}"
-ADMIN_USER="${ADMIN_USER:-morghdari_admin}"
+ADMIN_USER="${ADMIN_USER:-parsense_admin}"
 KEEP_BASE_DAYS="${KEEP_BASE_DAYS:-28}"
 KEEP_WAL_DAYS="${KEEP_WAL_DAYS:-30}"
 

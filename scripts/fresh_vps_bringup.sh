@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# fresh_vps_bringup.sh — one-shot bring-up of the morghdari stack on a FRESH
+# fresh_vps_bringup.sh — one-shot bring-up of the parsense stack on a FRESH
 # Ubuntu 22.04/24.04 VPS (proven on 82.115.17.252, Ubuntu 24.04.5, 2026-09-17).
 #
 # Usage (as root, from the repo root on the VPS with .env already in place):
@@ -33,7 +33,7 @@ if grep -qE '=(change-me|change\.\.\.-min)' .env; then echo "FATAL: .env still h
 ALLOWED=$(grep '^DJANGO_ALLOWED_HOSTS=' .env | cut -d= -f2)
 case ",$ALLOWED," in *,82.115.17.252,*) ;; *) sed -i 's/^DJANGO_ALLOWED_HOSTS=.*/&,82.115.17.252/' .env; echo "added 82.115.17.252 to DJANGO_ALLOWED_HOSTS";; esac
 
-export COMPOSE="docker compose -p morghdari -f docker-compose.prod.yml -f docker-compose.vps.yml"
+export COMPOSE="docker compose -p parsense -f docker-compose.prod.yml -f docker-compose.vps.yml"
 
 echo "== [3/8] build images (local, no registry)"
 $COMPOSE build --pull postgres daphne || { echo "build failed (set PIP_INDEX_URL in .env if pypi unreachable - BUG-26)"; exit 1; }
@@ -41,7 +41,7 @@ $COMPOSE build --pull postgres daphne || { echo "build failed (set PIP_INDEX_URL
 echo "== [4/8] data services first"
 $COMPOSE up -d --no-deps postgres redis
 sleep 25
-docker ps --filter name=morghdari-postgres --filter name=morghdari-redis --format '{{.Names}} {{.Status}}'
+docker ps --filter name=parsense-postgres --filter name=parsense-redis --format '{{.Names}} {{.Status}}'
 
 echo "== [5/8] bootstrap pass 1 (passwords; BUG-25 deferred grants OK pre-migrate)"
 bash scripts/prod_bootstrap.sh || exit 1

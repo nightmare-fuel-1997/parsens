@@ -13,7 +13,7 @@ from apps.telemetry.views import (
 app_name = "telemetry"
 
 urlpatterns = [
-    path("metrics/", list_metrics, name="metric-list"),
+    path("telemetry/metrics/", list_metrics, name="metric-list"),
     path("slots/<int:slot_id>/telemetry/", slot_telemetry_history, name="slot-telemetry-history"),
     path("slots/<int:slot_id>/telemetry/latest/", slot_telemetry_latest, name="slot-telemetry-latest"),
     path(

@@ -25,11 +25,11 @@
 # destructive, deliberate operation — never a side effect.
 #
 # VPS example (drill into a scratch DB — the recommended way to verify a backup):
-#   bash scripts/restore.sh /backups/postgres/morghdari_20261024.dump \
-#        morghdari_restore_drill
+#   bash scripts/restore.sh /backups/postgres/parsense_20261024.dump \
+#        parsense_restore_drill
 #
 # Real disaster recovery (after the stack is up and the DB is EMPTY):
-#   bash scripts/restore.sh /backups/postgres/<dump> morghdari --force
+#   bash scripts/restore.sh /backups/postgres/<dump> parsense --force
 
 set -uo pipefail
 
@@ -45,9 +45,9 @@ fi
 cd "$(dirname "$0")/.."
 [[ -f .env ]] && { set -a; . ./.env; set +a; }
 
-CONTAINER="${CONTAINER:-morghdari-postgres}"
-ADMIN_USER="${ADMIN_USER:-${POSTGRES_ADMIN_USER:-morghdari_admin}}"
-LIVE_DB="${DB_NAME:-${DATABASE_NAME:-morghdari}}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
+ADMIN_USER="${ADMIN_USER:-${POSTGRES_ADMIN_USER:-parsense_admin}}"
+LIVE_DB="${DB_NAME:-${DATABASE_NAME:-parsense}}"
 
 die() { echo "FATAL: $*" >&2; exit 1; }
 

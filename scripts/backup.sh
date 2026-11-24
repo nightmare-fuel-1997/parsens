@@ -8,38 +8,38 @@
 # it and says so — never silently).
 #
 # VPS crontab (root):
-#   0 2 * * * /opt/morghdari/scripts/backup.sh >> /var/log/morghdari/backup.log 2>&1
+#   0 2 * * * /opt/parsense/scripts/backup.sh >> /var/log/parsense/backup.log 2>&1
 
 set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/backups/postgres}"
 TIMESTAMP=$(date +%Y%m%d)
 RETENTION_DAYS=30
-CONTAINER="${CONTAINER:-morghdari-postgres}"
-DB_NAME="${DB_NAME:-morghdari}"
-ADMIN_USER="${ADMIN_USER:-morghdari_admin}"
-S3_BUCKET="${S3_BUCKET:-s3://morghdari-backups/postgres/}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
+DB_NAME="${DB_NAME:-parsense}"
+ADMIN_USER="${ADMIN_USER:-parsense_admin}"
+S3_BUCKET="${S3_BUCKET:-s3://parsense-backups/postgres/}"
 
 mkdir -p "$BACKUP_DIR"
 
 # Single custom-format artifact (includes TimescaleDB catalog metadata).
-# R3-fix 2026-08-16: run as the ADMIN user (morghdari_admin = POSTGRES_ADMIN_USER)
-# — not morghdari_app, which lacks the catalog access a complete dump needs.
+# R3-fix 2026-08-16: run as the ADMIN user (parsense_admin = POSTGRES_ADMIN_USER)
+# — not parsense_app, which lacks the catalog access a complete dump needs.
 docker exec -i "$CONTAINER" pg_dump -U "$ADMIN_USER" -Fc "$DB_NAME" \
-  > "${BACKUP_DIR}/morghdari_${TIMESTAMP}.dump"
+  > "${BACKUP_DIR}/parsense_${TIMESTAMP}.dump"
 
 if [[ "${REHEARSAL:-0}" == "1" ]]; then
   echo "REHEARSAL=1 — S3 upload skipped (local artifact is the drill target)."
 elif command -v aws >/dev/null 2>&1; then
   # Upload the dump offsite (S3-compatible; bucket has default SSE-KMS encryption)
-  aws s3 cp "${BACKUP_DIR}/morghdari_${TIMESTAMP}.dump" "$S3_BUCKET"
+  aws s3 cp "${BACKUP_DIR}/parsense_${TIMESTAMP}.dump" "$S3_BUCKET"
   # Encryption check hint (monthly ritual — TUTORIAL §4):
-  #   aws s3api head-object --bucket morghdari-backups \
-  #     --key "postgres/morghdari_${TIMESTAMP}.dump"  →  expect "aws:kms"
+  #   aws s3api head-object --bucket parsense-backups \
+  #     --key "postgres/parsense_${TIMESTAMP}.dump"  →  expect "aws:kms"
 else
   echo "WARNING: aws CLI absent and REHEARSAL!=1 — dump is LOCAL-ONLY" >&2
 fi
 
 # Local retention
 find "$BACKUP_DIR" -name "*.dump" -mtime +"$RETENTION_DAYS" -delete
-echo "backup complete: ${BACKUP_DIR}/morghdari_${TIMESTAMP}.dump"
+echo "backup complete: ${BACKUP_DIR}/parsense_${TIMESTAMP}.dump"

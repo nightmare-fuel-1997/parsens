@@ -7,7 +7,7 @@
 # plumbing (nginx 443, EMQX 8883, deploy-hook file names) is rehearsed
 # end-to-end on the staging laptop.
 #
-# A SAN self-signed cert covering api.morghdari.com / mqtt.morghdari.com /
+# A SAN self-signed cert covering api.parsense.com / mqtt.parsense.com /
 # localhost; chain.pem = the cert itself (self-signed has no chain — OCSP
 # stapling degrades to a warning, which is acceptable on staging only).
 
@@ -19,8 +19,8 @@ mkdir -p certs
 # MSYS_NO_PATHCONV: Git Bash must not rewrite the /CN= subject into a Windows path.
 MSYS_NO_PATHCONV=1 openssl req -x509 -nodes -newkey rsa:2048 -days "$DAYS" \
   -keyout certs/privkey.pem -out certs/fullchain.pem \
-  -subj "/CN=api.morghdari.com" \
-  -addext "subjectAltName=DNS:api.morghdari.com,DNS:mqtt.morghdari.com,DNS:localhost"
+  -subj "/CN=api.parsense.com" \
+  -addext "subjectAltName=DNS:api.parsense.com,DNS:mqtt.parsense.com,DNS:localhost"
 
 # BOTH naming conventions (§7.1): nginx uses fullchain/privkey/chain,
 # EMQX uses server.crt/server.key/ca.crt.

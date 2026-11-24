@@ -40,11 +40,11 @@ if [ -f "$REPO_ROOT/.env" ]; then
 fi
 
 EMAIL="${_CLI_EMAIL:-${CERTIFICATE_EMAIL:-}}"
-PRIMARY_DOMAIN="${_CLI_PRIMARY:-${PRIMARY_DOMAIN:-api.morghdari.com}}"
+PRIMARY_DOMAIN="${_CLI_PRIMARY:-${PRIMARY_DOMAIN:-api.parsense.com}}"
 if [ "$_CLI_MQTT" != "__UNSET__" ]; then
   MQTT_DOMAIN="$_CLI_MQTT"
 else
-  MQTT_DOMAIN="${MQTT_DOMAIN-mqtt.morghdari.com}"
+  MQTT_DOMAIN="${MQTT_DOMAIN-mqtt.parsense.com}"
 fi
 
 DRY_RUN="${DRY_RUN:-0}"

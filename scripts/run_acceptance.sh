@@ -12,7 +12,7 @@
 #   3. image-scan     — trivy CRITICAL/HIGH (fixable) CVEs on the built image.
 #
 # WHY the flags are NON-NEGOTIABLE here (and hardcoded, not arguments):
-#   -p morghdari_ci : CONSTRAINTS C-13. Without a project name, compose derives
+#   -p parsense_ci : CONSTRAINTS C-13. Without a project name, compose derives
 #                     one from the directory and its postgres/redis REPLACE the
 #                     dev stack's containers (bit AGAIN on 2026-09-06 — the dev
 #                     :5432 postgres came up with CI credentials; data survived
@@ -25,13 +25,13 @@
 # Rollback posture for the deployment this gates: see DEPLOYMENT.md.
 #
 # فارسی: آیینِ پذیرشِ یک‌فرمانی؛ هر سه گیت باید سبز شوند — و همیشه با
-# -p morghdari_ci و --build، وگرنه یا دیتابیسِ dev عوض می‌شود یا تصویر کهنه
+# -p parsense_ci و --build، وگرنه یا دیتابیسِ dev عوض می‌شود یا تصویر کهنه
 # «سبز»ِ دروغین می‌دهد.
 # =============================================================================
 
 set -euo pipefail
 
-PROJ="morghdari_ci"
+PROJ="parsense_ci"
 COMPOSE=(docker compose -f docker-compose.ci.yml -p "$PROJ")
 # -T on every `run`: no TTY, so one-shot gate containers exit when their
 # command ends (a Windows/PowerShell TTY kept the pytest container alive).
@@ -39,7 +39,7 @@ COMPOSE=(docker compose -f docker-compose.ci.yml -p "$PROJ")
 
 banner() { printf '\n=== %s ===\n' "$1"; }
 
-# CI containers from a PREVIOUS run would collide with -p morghdari_ci names.
+# CI containers from a PREVIOUS run would collide with -p parsense_ci names.
 if docker ps --format '{{.Names}}' | grep -q "^${PROJ}-"; then
   banner "tearing down stale ${PROJ} containers"
   "${COMPOSE[@]}" down --remove-orphans >/dev/null

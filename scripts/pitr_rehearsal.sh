@@ -21,15 +21,15 @@
 
 set -euo pipefail
 
-COMPOSE_BASE="docker compose -p morghdari"
+COMPOSE_BASE="docker compose -p parsense"
 if [[ "${REHEARSAL:-0}" == "1" ]]; then
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml -f docker-compose.rehearsal.yml)
 else
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml)
 fi
-CONTAINER="${CONTAINER:-morghdari-postgres}"
-DB_NAME="${DB_NAME:-morghdari}"
-ADMIN_USER="${ADMIN_USER:-morghdari_admin}"
+CONTAINER="${CONTAINER:-parsense-postgres}"
+DB_NAME="${DB_NAME:-parsense}"
+ADMIN_USER="${ADMIN_USER:-parsense_admin}"
 MARKER_PREFIX="${MARKER_PREFIX:-dr_marker_}"
 PGDATA="/var/lib/postgresql/data"
 RTO_TARGET_MINS="${RTO_TARGET_MINS:-240}"     # 4 h
@@ -91,8 +91,8 @@ $COMPOSE_BASE "${COMPOSE_FILE_ARGS[@]}" stop postgres
 # be empty"). Remove the container first (same lesson as the T3 drill's
 # `rm -f redis`, 2026-09-12) — and fail LOUD if the volume survives.
 $COMPOSE_BASE "${COMPOSE_FILE_ARGS[@]}" rm -f postgres
-docker volume rm morghdari_postgres_data >/dev/null || { echo "FATAL: postgres volume still attached — refusing a fake wipe" >&2; exit 1; }
-docker volume create morghdari_postgres_data >/dev/null
+docker volume rm parsense_postgres_data >/dev/null || { echo "FATAL: postgres volume still attached — refusing a fake wipe" >&2; exit 1; }
+docker volume create parsense_postgres_data >/dev/null
 # wal-g v3 REQUIRES a backup name (v2 defaulted to latest) — LATEST is the
 # wal-g spelling for "newest". Bare backup-fetch dies "insufficient
 # arguments" AFTER the volume is already wiped.

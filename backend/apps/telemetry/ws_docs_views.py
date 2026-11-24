@@ -1,14 +1,6 @@
-"""WebSocket docs views — human page + machine schema (docs-only).
+"""WebSocket protocol docs views (human HTML + machine JSON) for Parsense v1.0."""
 
-Why this exists: drf-spectacular only introspects DRF HTTP views, while the
-live sockets are Channels consumers (config/routing.py). Swagger therefore
-covers REST only; frontend reads the WS protocol here instead of a faked
-Swagger path whose "Try it out" could never open a socket.
-
-Both views are public read-only (same posture as /api/docs/): a contract
-you cannot see cannot be integrated against. Zero runtime effect on the
-sockets themselves.
-"""
+from __future__ import annotations
 
 from django.views.generic import TemplateView
 from drf_spectacular.utils import extend_schema
@@ -17,17 +9,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common.schemas import TAG_TELEMETRY
-from apps.telemetry import ws
 
 
 class WsDocsView(TemplateView):
-    """Human WS protocol page (Django template, not DRF — spectacular ignores it)."""
+    """Human-readable Parsense WebSocket guide (`/api/ws-docs/`)."""
 
     template_name = "ws_docs.html"
 
 
 class WsSchemaView(APIView):
-    """Machine-readable WS schema (JSON) — examples built from ws.py builders."""
+    """Machine-readable Parsense WebSocket protocol schema (`/api/ws-schema/`)."""
 
     permission_classes = [AllowAny]
 
@@ -35,104 +26,73 @@ class WsSchemaView(APIView):
         tags=[TAG_TELEMETRY],
         operation_id="ws_schema",
         summary="WebSocket protocol schema (JSON)",
-        description=(
-            "Machine-readable WebSocket protocol: endpoints, auth, close codes "
-            "and message examples. Examples are built from apps.telemetry.ws "
-            "builders, so they cannot drift from the push code. "
-            "See /api/ws-docs/ for the human page with JS/Dart snippets."
-        ),
         auth=[],
         request=None,
         responses={200: {"type": "object"}},
     )
     def get(self, request):
-        update_example = ws.telemetry_update_message(
-            saloon_id=12,
-            slot_id="GW-01",
-            device_ts="2026-09-12T10:00:00Z",
-            metrics={"temp": {"avg": 24.5}, "humidity": {"avg": 62.0}},
-            is_buffered=False,
-        )
-        gap_example = ws.gap_fill_message(
-            saloon_id=12,
-            rows=[
-                {
-                    "slot_id": "GW-01",
-                    "device_ts": "2026-09-12T10:00:00Z",
-                    "server_received_ts": "2026-09-12T10:00:02Z",
-                    "is_buffered": False,
-                    "metrics": {"temp": {"avg": 24.5}},
-                }
-            ],
-        )
         return Response(
             {
-                "version": "1.0",
+                "version": "1.0.0",
                 "endpoints": [
                     {
-                        "name": "saloon",
-                        "path": "/ws/saloons/{saloon_id}/telemetry?token=<JWT>",
-                        "auth": "JWT access token in ?token= query param (browsers cannot set WS headers).",
-                        "description": "One socket per dashboard tab; every committed reading of that saloon is pushed.",
+                        "name": "slot-telemetry",
+                        "path": "/ws/slots/{slot_id}/telemetry?token=<JWT>",
+                        "auth": "JWT access token in ?token= query param or Authorization Bearer header.",
+                        "description": (
+                            "Real-time 1-minute telemetry (`telemetry`) and sub-second Auto-RoC "
+                            "burst frames (`live`) scoped to a single SensorSlot."
+                        ),
                     },
                     {
-                        "name": "farm-compat",
-                        "path": "/ws/farms/{farmSlug}/telemetry?token=<JWT>",
-                        "canonical_twin": "/api/compat/v1/ws/farms/{farmSlug}/telemetry?token=<JWT>",
-                        "description": "Legacy Flutter farm socket; subscribes to every saloon group of the farm, flat records, buffered rows never pushed.",
+                        "name": "org-alerts",
+                        "path": "/ws/alerts/?token=<JWT>",
+                        "auth": "JWT access token in ?token= query param or Authorization Bearer header.",
+                        "description": (
+                            "Real-time alert events (`ALERT_TRIGGERED`, `ALERT_ESCALATED`, `ALERT_RESOLVED`) "
+                            "filtered strictly to the caller's AccountRoleScope."
+                        ),
                     },
                 ],
                 "close_codes": {
-                    "4003": "auth/org failure: missing/invalid token, no org claim, unknown or foreign saloon/farm, or no ACTIVE membership.",
-                    "4000": "cap full: ws_max_connections_per_user slots already held (default 10).",
+                    "4401": "Unauthenticated (missing/expired/invalid JWT)",
+                    "4403": "Forbidden (no active org or outside caller AccountRoleScope)",
+                    "4429": "Connection limit exceeded (`ws_max_connections_per_user`)",
                 },
-                "client_messages": {
-                    "gap_fill": {
-                        "send": {"action": "gap_fill", "since": "<ISO datetime>", "slot_id": "<optional>"},
-                        "reply": "telemetry.gap_fill",
+                "examples": {
+                    "telemetry_reading": {
+                        "kind": "telemetry",
+                        "slot_id": 4,
+                        "unit_id": "SP-260042",
+                        "ts": 1763980260,
+                        "clock_drift": False,
+                        "metrics": {"temp": 24.52, "humidity": 58.1},
+                        "err": [],
                     },
-                    "subscribe": {
-                        "send": {"action": "subscribe"},
-                        "note": "compat farm socket only; refreshes cap TTL, no other effect. Unknown inbound messages are ignored safely.",
+                    "telemetry_live": {
+                        "kind": "live",
+                        "slot_id": 4,
+                        "unit_id": "SP-260042",
+                        "ts": 1763980270,
+                        "st": "ACTIVE",
+                        "sid": "s1",
+                        "trig": "temp",
+                        "d": 1.4,
+                        "w": 10,
+                        "metrics": {"temp": 26.8, "humidity": 57.4},
+                        "err": [],
                     },
-                },
-                "server_messages": {
-                    "telemetry.hello": {
-                        "when": "saloon socket connect",
-                        "example": {
-                            "type": "telemetry.hello",
-                            "saloon_id": 12,
-                            "org_id": "<org uuid>",
-                            "thresholds": {},
-                        },
-                    },
-                    "telemetry.rejoined": {
-                        "when": "late group-join after a degraded handshake",
-                        "example": {
-                            "type": "telemetry.rejoined",
-                            "saloon_id": 12,
-                            "org_id": "<org uuid>",
-                            "thresholds": {},
-                        },
-                    },
-                    "telemetry.update": {
-                        "when": "post-commit push of a durable reading; metrics verbatim from the stored row",
-                        "example": update_example,
-                    },
-                    "telemetry.gap_fill": {
-                        "when": "reply to gap_fill; rows ordered ascending, max 200 per reply",
-                        "example": gap_example,
-                    },
-                    "connection_established": {
-                        "when": "compat farm socket connect",
-                        "example": {
-                            "type": "connection_established",
-                            "farm_slug": "farm-01",
-                            "org_id": "<org uuid>",
-                            "saloon_count": 2,
-                        },
+                    "alert_event": {
+                        "event": "ALERT_TRIGGERED",
+                        "alert_id": "6b1f0cbe-2f2f-4a3d-9d1a-6f0b7c1e5a11",
+                        "org_id": "9f8c2d34-1a2b-4c3d-8e5f-0a1b2c3d4e5f",
+                        "slot_id": 4,
+                        "alert_type": "VELOCITY_SPIKE",
+                        "severity": "EMERGENCY",
+                        "status": "ACTIVE_TIER_1",
+                        "tier": 1,
+                        "message": "Sustained velocity emergency on temp",
                     },
                 },
-                "human_docs": "/api/ws-docs/",
             }
         )
