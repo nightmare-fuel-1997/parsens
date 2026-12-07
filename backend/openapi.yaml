@@ -89,6 +89,12 @@ paths:
       operationId: confirm_staff_mfa
       responses:
         "200": { description: TOTP confirmed }
+  /api/v1/auth/mfa/disable/:
+    post:
+      tags: [Platform]
+      operationId: disable_staff_mfa
+      responses:
+        "200": { description: Staff TOTP MFA disabled }
   /api/v1/auth/password/change/:
     post:
       tags: [Authentication]
@@ -543,6 +549,18 @@ paths:
       operationId: open_support_session
       responses:
         "200": { description: Audited support session opened }
+  /api/v1/platform/support/sessions/:
+    get:
+      tags: [Platform]
+      operationId: list_support_sessions
+      responses:
+        "200": { description: Recent support sessions }
+  /api/v1/platform/audit-logs/:
+    get:
+      tags: [Platform]
+      operationId: list_platform_audit_logs
+      responses:
+        "200": { description: Platform audit log entries }
   /api/v1/platform/support/slots/{slot_id}/provisioning/:
     post:
       tags: [Platform]

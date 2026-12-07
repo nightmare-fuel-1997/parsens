@@ -34,8 +34,14 @@ def build_metric_hourly_for_window(bucket_start: datetime | None = None) -> int:
         anchor = bucket_start.astimezone(dt_timezone.utc).replace(minute=0, second=0, microsecond=0)
     bucket_end = anchor + timedelta(hours=1)
 
+    alias = admin_alias()
+    org_ids = list(Organization.objects.using(alias).values_list("org_id", flat=True))
+    if not org_ids:
+        return 0
+
     rows = list(
-        SensorTelemetry.objects.using(admin_alias()).filter(
+        SensorTelemetry.objects.using(alias).filter(
+            org_id__in=org_ids,
             server_received_ts__gte=anchor,
             server_received_ts__lt=bucket_end,
         )
@@ -177,9 +183,12 @@ def build_slot_uptime_for_day(target_day: date | None = None) -> int:
         .filter(provisioning_status="PROVISIONED")
         .values("id", "org_id", "report_interval_sec")
     )
+    if not slots:
+        return 0
+    org_ids = list({s["org_id"] for s in slots})
     counts_qs = (
         SensorTelemetry.objects.using(alias)
-        .filter(server_received_ts__gte=start_dt, server_received_ts__lt=end_dt)
+        .filter(org_id__in=org_ids, server_received_ts__gte=start_dt, server_received_ts__lt=end_dt)
         .values("org_id", "slot_id")
         .annotate(received_minutes=Count(TruncMinute("device_ts"), distinct=True))
     )

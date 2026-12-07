@@ -282,3 +282,180 @@ def test_consumer_integrity_fallback_dlq_and_drain_reclaim(org_factory):
     res_drain = drain_realtime_stream(redis_client=r, batch_size=10)
     assert res_drain["inserted"] == 1
     assert SensorTelemetry.objects.filter(org_id=org.org_id, slot_id=slot.id).count() == 2
+
+
+@pytest.mark.django_db
+def test_platform_audit_logs_and_support_sessions_and_mfa_disable(api_client, org_factory, user_factory):
+    import pyotp
+
+    org = org_factory("Platform Ops Org")
+    owner = user_factory(org=org, role="owner", username="po_owner")
+    staff = user_factory(
+        username="po_staff",
+        password="StaffPass!23",
+        is_platform_staff=True,
+        staff_role="admin",
+    )
+    owner_h = auth_headers_for(owner, org=org, roles=["owner"])
+    staff_h = auth_headers_for(staff, roles=[], extra_claims={"is_platform_staff": True})
+
+    # Non-staff blocked on platform audit logs & missing session returns 404
+    assert api_client.get("/api/v1/platform/audit-logs/", **owner_h).status_code == 403
+    assert api_client.delete("/api/v1/auth/sessions/999999/", **owner_h).status_code == 404
+
+    from apps.auditing.models import PlatformAuditLog
+
+    for details in (
+        {"org_name": "Org X", "hardware_id": "HW-1", "incident_id": "INC-1", "reason": "check"},
+        {"name": "Unit Alpha"},
+        {},
+    ):
+        PlatformAuditLog.objects.create(
+            actor=staff,
+            action="PLATFORM_ORG_UPDATED",
+            target_type="organization",
+            target_id=str(org.org_id),
+            details=details,
+        )
+
+    logs_res = api_client.get("/api/v1/platform/audit-logs/", **staff_h)
+    assert logs_res.status_code == 200
+    assert len(logs_res.json()) >= 3
+
+    sess_res = api_client.get("/api/v1/platform/support/sessions/", **staff_h)
+    assert sess_res.status_code == 200
+
+    # Enroll, confirm, then disable staff MFA via endpoint
+    setup = api_client.post(
+        "/api/v1/auth/mfa/setup/",
+        {"username": "po_staff", "password": "StaffPass!23"},
+        format="json",
+    )
+    assert setup.status_code == 200
+    code = pyotp.TOTP(setup.json()["secret"]).now()
+    conf = api_client.post(
+        "/api/v1/auth/mfa/confirm/",
+        {"username": "po_staff", "password": "StaffPass!23", "code": code},
+        format="json",
+    )
+    assert conf.status_code == 200
+
+    dis = api_client.post("/api/v1/auth/mfa/disable/", **staff_h, format="json")
+    assert dis.status_code == 200
+    assert dis.json()["mfa_enabled"] is False
+
+    # Post-disable login requires fresh enrollment (enrolled: False)
+    blocked = api_client.post(
+        "/api/v1/auth/login/",
+        {"identifier": "po_staff", "password": "StaffPass!23"},
+        format="json",
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["enrolled"] is False
+
+
+@pytest.mark.django_db
+def test_alerts_and_monitoring_celery_tasks_and_rebuild_state(org_factory, redis_mock):
+    from apps.alerts.models import SlotThreshold
+    from apps.alerts.services.rebuild_state import rebuild_alert_runtime_state
+    from apps.alerts.tasks import (
+        cache_daily_thresholds,
+        dispatch_notification,
+        escalate_alerts,
+        los_watchdog_sweep,
+        rebuild_active_state_from_db,
+    )
+    from apps.monitoring.tasks import (
+        beat_heartbeat,
+        build_alert_stats,
+        build_metric_daily,
+        build_metric_hourly,
+        build_org_usage,
+        build_slot_uptime,
+    )
+
+    org = org_factory("DR Task Org")
+    slot = SensorSlot.objects.create(org=org, name="DR Room", provisioning_status="PROVISIONED")
+    SlotThreshold.objects.create(org=org, slot=slot, metric_code="temp", min_value=2.0, max_value=8.0, is_enabled=True)
+    ack_alert = AlertInstance.objects.create(
+        org=org,
+        slot=slot,
+        alert_type="THRESHOLD_HIGH",
+        metric_code="temp",
+        severity="CRITICAL",
+        status="ACKNOWLEDGED",
+        acknowledged_at=timezone.now() - timedelta(minutes=2),
+        message="Acked before restart",
+    )
+
+    rebuilt = rebuild_alert_runtime_state(redis_client=redis_mock)
+    assert rebuilt["threshold_slots_cached"] >= 1
+    assert rebuilt["acknowledged_paused_restored"] == 1
+    assert redis_mock.get(f"alert:paused:{ack_alert.alert_id}") == "1"
+
+    assert rebuild_active_state_from_db()["threshold_slots_cached"] >= 1
+    assert "slots_cached" in cache_daily_thresholds()
+    assert "escalated_tier2" in escalate_alerts()
+    assert "checked" in los_watchdog_sweep()
+    assert dispatch_notification({"event": "TEST", "recipients": []})["dispatched"] is True
+
+    assert beat_heartbeat() == {"ok": True}
+    assert "written" in build_metric_hourly()
+    assert "written" in build_metric_daily()
+    assert "written" in build_alert_stats()
+    assert "written" in build_slot_uptime()
+    assert "written" in build_org_usage()
+
+
+@pytest.mark.django_db
+def test_system_config_cache_and_monitoring_middlewares_and_error_reporting(org_factory, user_factory):
+    import asyncio
+    from django.http import HttpResponse
+    from django.test import RequestFactory
+    from apps.monitoring import error_reporting as er
+    from apps.monitoring.middleware import ErrorReportingMiddleware, WebSocketErrorReportingMiddleware
+    from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_float, get_config_int, invalidate_config_cache
+
+    invalidate_config_cache()
+    SystemConfiguration.objects.update_or_create(key="test_int_cfg", defaults={"value": "42"})
+    SystemConfiguration.objects.update_or_create(key="test_bad_cfg", defaults={"value": "not-a-num"})
+    assert get_config_int("test_int_cfg", 10) == 42
+    assert get_config_int("test_bad_cfg", 10) == 10
+    assert get_config_float("test_int_cfg", 1.5) == 42.0
+    assert get_config_float("test_bad_cfg", 1.5) == 1.5
+
+    rf = RequestFactory()
+    org = org_factory("MW Org")
+    user = user_factory(org=org, role="owner", username="mw_owner")
+
+    req_500 = rf.post("/api/v1/slots/?token=secret", data='{"password":"p","ok":1}', content_type="application/json")
+    req_500.user = user
+    req_500.jwt_claims = {"org_id": str(org.org_id), "roles": ["owner"]}
+    mw = ErrorReportingMiddleware(lambda _r: HttpResponse("fail", status=500))
+    resp = mw(req_500)
+    assert resp.status_code == 500
+    assert "X-Request-ID" in resp
+
+    ctx = er.build_http_context(req_500)
+    assert ctx["body"]["password"] == "[REDACTED]"
+
+    try:
+        raise RuntimeError("mw boom")
+    except RuntimeError as exc:
+        assert mw.process_exception(req_500, exc) is None
+
+    async def _http_inner(scope, receive, send):
+        return "http-ok"
+
+    async def _ws_boom(scope, receive, send):
+        raise ValueError("ws boom")
+
+    ws_mw_http = WebSocketErrorReportingMiddleware(_http_inner)
+    assert asyncio.run(ws_mw_http({"type": "http"}, None, None)) == "http-ok"
+    ws_mw_err = WebSocketErrorReportingMiddleware(_ws_boom)
+    with pytest.raises(ValueError):
+        asyncio.run(ws_mw_err({"type": "websocket", "path": "/ws/slots/1/", "client": ("127.0.0.1", 1234)}, None, None))
+
+    res_msg = er.report_message("Test Alert", "Body detail", source="ops", sync=True)
+    assert res_msg["sent"] is False
