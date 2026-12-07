@@ -15,7 +15,6 @@ import { Modal } from '../components/ui/Modal';
 import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../components/ui/primitives';
 import { SlotEdgeRail, type RailTone } from '../components/ui/StatusRail';
 import { Stepper, type StepItem } from '../components/ui/Stepper';
-import { useToast } from '../components/ui/Toast';
 import { api } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { useLive } from '../lib/LiveContext';
@@ -101,7 +100,6 @@ function formatCountdown(sec: number): string {
 export function InstallRequestsPage() {
   const { user } = useAuth();
   const perms = usePermissions();
-  const { push } = useToast();
   const { refreshCounts } = useLive();
 
   const [requests, setRequests] = useState<InstallationRequest[]>([]);
@@ -115,13 +113,11 @@ export function InstallRequestsPage() {
   const [auditCat, setAuditCat] = useState<'ALL' | AuditActorCategory>('ALL');
 
   const [newOpen, setNewOpen] = useState(false);
-  const [cancelTarget, setCancelTarget] = useState<InstallationRequest | null>(null);
-  const [cancelling, setCancelling] = useState(false);
   const [detailAudit, setDetailAudit] = useState<AuditLogItem | null>(null);
 
   const lockHint = perms.lockedBySupportSession
-    ? 'در حالت مشاهده پشتیبانی امکان ثبت یا لغو درخواست نصب وجود ندارد'
-    : 'برای ثبت یا لغو درخواست نصب دسترسی اپراتور یا مالک لازم است';
+    ? 'در حالت مشاهده پشتیبانی امکان ثبت درخواست نصب وجود ندارد'
+    : 'برای ثبت درخواست نصب دسترسی مالک سازمان لازم است';
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -200,30 +196,6 @@ export function InstallRequestsPage() {
     ];
   }, [selectedReq]);
 
-  const canCancelSelected = Boolean(
-    selectedReq && ['PENDING_REVIEW', 'APPROVED', 'SCHEDULED'].includes(selectedReq.status),
-  );
-
-  const confirmCancel = async () => {
-    if (!cancelTarget || !perms.canRequestInstall) return;
-    setCancelling(true);
-    try {
-      await api(`/provisioning/requests/${cancelTarget.id}/cancel/`, { method: 'POST' });
-      push({
-        title: 'درخواست نصب لغو شد',
-        detail: cancelTarget.code ?? cancelTarget.id,
-        tone: 'default',
-      });
-      setCancelTarget(null);
-      await loadAll();
-      await refreshCounts();
-    } catch (err) {
-      push({ title: 'خطا در لغو درخواست', detail: errorMessage(err), tone: 'warn' });
-    } finally {
-      setCancelling(false);
-    }
-  };
-
   return (
     <div className="ia-wrap">
       {/* Mobile Quick Tabs (<768px) */}
@@ -296,16 +268,6 @@ export function InstallRequestsPage() {
               </div>
 
               <div className="ia-hero__actions">
-                {canCancelSelected ? (
-                  <Button
-                    variant="line"
-                    locked={!perms.canRequestInstall}
-                    title={!perms.canRequestInstall ? lockHint : undefined}
-                    onClick={() => setCancelTarget(selectedReq)}
-                  >
-                    لغو درخواست
-                  </Button>
-                ) : null}
                 <Button
                   variant="primary"
                   locked={!perms.canRequestInstall}
@@ -568,29 +530,6 @@ export function InstallRequestsPage() {
           void refreshCounts();
         }}
       />
-
-      {/* Cancel Request Modal */}
-      <Modal
-        open={Boolean(cancelTarget)}
-        onClose={() => setCancelTarget(null)}
-        title="لغو درخواست نصب"
-        size="sm"
-      >
-        <div className="stack">
-          <p>
-            آیا از لغو درخواست <strong>{cancelTarget?.code ?? cancelTarget?.id}</strong> مطمئن هستید؟
-          </p>
-          <p className="ps-hint">این عملیات در ثبت وقایع سازمان ذخیره می‌شود.</p>
-          <div className="row" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="ghost" onClick={() => setCancelTarget(null)}>
-              بازگشت
-            </Button>
-            <Button variant="primary" loading={cancelling} onClick={() => void confirmCancel()}>
-              تأیید و لغو درخواست
-            </Button>
-          </div>
-        </div>
-      </Modal>
 
       {/* Quick Audit Event Detail Modal */}
       <Modal

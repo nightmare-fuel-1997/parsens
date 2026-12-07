@@ -56,7 +56,6 @@ export function StaffDevicesPage() {
   const [retireTarget, setRetireTarget] = useState<DeviceUnitItem | null>(null);
   const [retireReason, setRetireReason] = useState('');
   const [retiring, setRetiring] = useState(false);
-  const [cmdBusy, setCmdBusy] = useState<string | null>(null);
 
   const writeHint = 'تغییرات موجودی سخت‌افزار فقط برای تیم سخت‌افزار یا مدیر پلتفرم مجاز است';
 
@@ -190,27 +189,6 @@ export function StaffDevicesPage() {
       push({ title: 'خطا در بازنشستگی واحد', detail: errorMessage(err), tone: 'warn' });
     } finally {
       setRetiring(false);
-    }
-  };
-
-  const handleUnitCmd = async (unit: DeviceUnitItem, action: 'DIAG' | 'REBOOT' | 'REFRESH_CFG') => {
-    if (!perms.canWriteInventory) return;
-    setCmdBusy(action);
-    try {
-      await api(`/platform/devices/units/${unit.unit_id}/command/`, {
-        method: 'POST',
-        body: { action },
-      });
-      push({
-        title: `فرمان ${action} ارسال شد`,
-        detail: `${unit.unit_id} · QoS 1`,
-        tone: 'fill',
-      });
-      await loadUnits();
-    } catch (err) {
-      push({ title: 'خطا در ارسال فرمان', detail: errorMessage(err), tone: 'warn' });
-    } finally {
-      setCmdBusy(null);
     }
   };
 
@@ -639,43 +617,8 @@ export function StaffDevicesPage() {
                 )}
 
                 <div className="ia-eyebrow">فرمان‌های دستگاه</div>
-                <div className="pf-cmd-row">
-                  <Button
-                    variant="line"
-                    size="sm"
-                    locked={!perms.canWriteInventory}
-                    title={!perms.canWriteInventory ? writeHint : undefined}
-                    disabled={!selectedUnit.is_online}
-                    loading={cmdBusy === 'DIAG'}
-                    onClick={() => void handleUnitCmd(selectedUnit, 'DIAG')}
-                  >
-                    تست سلامت
-                  </Button>
-                  <Button
-                    variant="line"
-                    size="sm"
-                    locked={!perms.canWriteInventory}
-                    title={!perms.canWriteInventory ? writeHint : undefined}
-                    disabled={!selectedUnit.is_online}
-                    loading={cmdBusy === 'REBOOT'}
-                    onClick={() => void handleUnitCmd(selectedUnit, 'REBOOT')}
-                  >
-                    راه‌اندازی مجدد
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    locked={!perms.canWriteInventory}
-                    title={!perms.canWriteInventory ? writeHint : undefined}
-                    disabled={!selectedUnit.is_online}
-                    loading={cmdBusy === 'REFRESH_CFG'}
-                    onClick={() => void handleUnitCmd(selectedUnit, 'REFRESH_CFG')}
-                  >
-                    همگام‌سازی تنظیمات
-                  </Button>
-                </div>
                 <p className="ps-hint" style={{ margin: 0 }}>
-                  فرمان‌ها با تحویل تضمین‌شده ارسال می‌شوند و نتیجه در ثبت وقایع ذخیره می‌گردد.
+                  ارسال فرمان‌های عیب‌یابی، راه‌اندازی مجدد و همگام‌سازی تنظیمات برای سنسورپک‌های متصل، از صفحهٔ جزئیات جایگاه در سازمان مربوطه انجام می‌شود.
                 </p>
               </Card>
             </>

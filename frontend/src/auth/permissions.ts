@@ -56,11 +56,12 @@ export function usePermissions() {
     canManageThresholds: (isOperator || supportWritable) && !lockedBySupportSession,
     canManageGroups: isOwner && !lockedBySupportSession,
     canManageMembers: isOwner && !lockedBySupportSession,
-    canRequestInstall: isOperator && !lockedBySupportSession,
+    canRequestInstall: isOwner && !lockedBySupportSession,
     canSendCommands: isOperator && !lockedBySupportSession,
     // Platform staff permissions (mirroring backend/apps/accounts/platform_gate.py)
     canReadOrgs: isStaff && (staffRole === 'admin' || staffRole === 'support'),
     canWriteOrgs: isStaff && staffRole === 'admin',
+    canReviewInstallRequests: isStaff && (staffRole === 'admin' || staffRole === 'support'),
     canReadInventory: isStaff && (staffRole === 'hardware' || staffRole === 'admin' || staffRole === 'support'),
     canWriteInventory: isStaff && (staffRole === 'hardware' || staffRole === 'admin'),
     canManageInstallations: isStaff && (staffRole === 'installer' || staffRole === 'admin'),

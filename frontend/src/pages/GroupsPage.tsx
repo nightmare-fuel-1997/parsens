@@ -185,15 +185,26 @@ export function GroupsPage() {
     if (!perms.canManageGroups) return;
     const suspending = !isSlotSuspended(slot.provisioning_status);
     try {
-      const updated = await api<SensorSlot>(`/slots/${slot.id}/${suspending ? 'suspend' : 'resume'}/`, {
+      const updated = await api<
+        Partial<SensorSlot> & { slot_id?: number | string; provisioning_status?: string }
+      >(`/slots/${slot.id}/${suspending ? 'suspend' : 'resume'}/`, {
         method: 'POST',
         body: {},
       });
-      setSlots((prev) => prev.map((s) => (sameId(s.id, updated.id) ? updated : s)));
+      const targetId = updated.id ?? updated.slot_id ?? slot.id;
+      const nextStatus =
+        updated.provisioning_status ?? (suspending ? 'SUSPENDED' : 'PROVISIONED');
+      setSlots((prev) =>
+        prev.map((s) =>
+          sameId(s.id, targetId)
+            ? { ...s, ...updated, provisioning_status: nextStatus }
+            : s,
+        ),
+      );
       await refreshCounts();
       push({
         title: suspending ? 'جایگاه تعلیق شد' : 'جایگاه مجدداً فعال شد',
-        detail: updated.name,
+        detail: updated.name ?? slot.name,
         tone: 'fill',
       });
     } catch (e) {

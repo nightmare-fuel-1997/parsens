@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { InstallationJobItem, InstallationRequest } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { usePermissions } from '../../auth/permissions';
@@ -9,7 +9,7 @@ import { Modal } from '../../components/ui/Modal';
 import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../../components/ui/primitives';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { useToast } from '../../components/ui/Toast';
-import { api } from '../../lib/api';
+import { api, tokens } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import { useLive } from '../../lib/LiveContext';
 
@@ -17,6 +17,7 @@ type TabMode = 'requests' | 'jobs';
 
 function reqPill(status: string): { label: string; tone: PillTone } {
   switch (status) {
+    case 'PENDING':
     case 'PENDING_REVIEW':
       return { label: 'در انتظار بررسی', tone: 'warn' };
     case 'APPROVED':
@@ -60,8 +61,19 @@ export function StaffInstallationsPage() {
   const [bindNote, setBindNote] = useState('');
   const [binding, setBinding] = useState(false);
   const [activeJobSessionIds, setActiveJobSessionIds] = useState<Set<string>>(() => new Set());
+  const openedInstallerTokenRef = useRef(false);
 
-  const installerHint = 'اقدامات بررسی درخواست و کارهای نصب فقط برای نصاب یا مدیر پلتفرم مجاز است';
+  const installerHint = 'اقدامات کارهای نصب فقط برای نصاب یا مدیر پلتفرم مجاز است';
+  const reviewHint = 'بررسی درخواست نصب فقط برای پشتیبانی یا مدیر پلتفرم مجاز است';
+
+  useEffect(() => {
+    return () => {
+      if (openedInstallerTokenRef.current) {
+        tokens.setScopedAccess(null);
+        openedInstallerTokenRef.current = false;
+      }
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -85,7 +97,7 @@ export function StaffInstallationsPage() {
   }, [loadAll]);
 
   const stats = useMemo(() => {
-    const pendingReqs = requests.filter((r) => r.status === 'PENDING_REVIEW').length;
+    const pendingReqs = requests.filter((r) => r.status === 'PENDING' || r.status === 'PENDING_REVIEW').length;
     const activeJobs = jobs.filter((j) => j.status !== 'COMPLETED').length;
     const completedJobs = jobs.filter((j) => j.status === 'COMPLETED').length;
     return { pendingReqs, activeJobs, completedJobs };
@@ -93,7 +105,7 @@ export function StaffInstallationsPage() {
 
   const handleReviewSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!reviewTarget || !perms.canManageInstallations) return;
+    if (!reviewTarget || !perms.canReviewInstallRequests) return;
     setReviewing(true);
     try {
       await api(`/provisioning/requests/${reviewTarget.id}/review/`, {
@@ -124,7 +136,13 @@ export function StaffInstallationsPage() {
   const handleOpenJobSession = async (job: InstallationJobItem) => {
     if (!perms.canManageInstallations) return;
     try {
-      await api(`/provisioning/jobs/${job.id}/session/`, { method: 'POST' });
+      const res = await api<{ access_token?: string }>(`/provisioning/jobs/${job.id}/session/`, {
+        method: 'POST',
+      });
+      if (res?.access_token) {
+        tokens.setScopedAccess(res.access_token);
+        openedInstallerTokenRef.current = true;
+      }
       setActiveJobSessionIds((prev) => new Set(prev).add(String(job.id)));
       push({
         title: 'جلسه نصاب (۱۵ دقیقه) باز شد',
@@ -172,6 +190,15 @@ export function StaffInstallationsPage() {
         method: 'POST',
         body: { notes: 'تکمیل نصب و بررسی ارسال اولین تله‌متری' },
       });
+      if (openedInstallerTokenRef.current) {
+        tokens.setScopedAccess(null);
+        openedInstallerTokenRef.current = false;
+      }
+      setActiveJobSessionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(String(job.id));
+        return next;
+      });
       push({ title: 'کار نصب تکمیل شد', detail: job.request_code ?? String(job.id), tone: 'fill' });
       await loadAll();
       await refreshCounts();
@@ -215,12 +242,12 @@ export function StaffInstallationsPage() {
       key: 'act',
       header: 'بررسی',
       render: (r) =>
-        r.status === 'PENDING_REVIEW' ? (
+        r.status === 'PENDING' || r.status === 'PENDING_REVIEW' ? (
           <Button
             variant="primary"
             size="sm"
-            locked={!perms.canManageInstallations}
-            title={!perms.canManageInstallations ? installerHint : undefined}
+            locked={!perms.canReviewInstallRequests}
+            title={!perms.canReviewInstallRequests ? reviewHint : undefined}
             onClick={() => {
               setDecision('approve');
               setReviewTarget(r);
