@@ -1,0 +1,389 @@
+/* Concept 5 Screen 6: Reports & Jalali Export (XLSX/CSV, DailyRangeChart, Retention) */
+
+.rp-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+.rp-wrap > * {
+  min-width: 0;
+}
+
+.rp-wrap a:has(> .ps-btn) {
+  display: inline-flex;
+  text-decoration: none;
+}
+
+.rp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rp-head__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: clamp(20px, 2.3vw, 25px);
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.rp-head__sub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* ── Filter & Jalali Presets Bar ── */
+.rp-filter-card {
+  background: var(--surface-card);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-card);
+  padding: 15px 16px;
+  box-shadow: var(--shadow-card);
+  display: grid;
+  gap: 12px;
+}
+
+.rp-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.rp-field {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.rp-field .ps-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.rp-field__lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.rp-span-box {
+  height: 44px;
+  padding: 0 13px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--hair);
+  background: var(--navrow-bg);
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rp-pills-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rp-pill-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hair);
+  background: var(--navrow-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rp-pill-btn.is-active {
+  background: var(--fill);
+  color: var(--on-fill);
+  border-color: transparent;
+}
+
+.rp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+
+.rp-preset-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hair);
+  background: var(--navrow-bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rp-preset-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--border-control);
+  color: var(--text-strong);
+}
+
+/* ── Main Asymmetric Grid (Chart+Table | Export+Retention) ── */
+.rp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(275px, 325px);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1023px) {
+  .rp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.rp-main-col,
+.rp-side-col {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.rp-card {
+  background: var(--surface-card);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-card);
+  padding: 15px 16px;
+  box-shadow: var(--shadow-card);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.rp-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rp-card__head h2 {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.rp-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .rp-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.rp-kpi {
+  background: var(--navrow-bg);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  display: grid;
+  gap: 3px;
+}
+
+.rp-kpi--hot {
+  background: var(--fill);
+  color: var(--on-fill);
+  border-color: transparent;
+}
+
+.rp-kpi__lbl {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.rp-kpi__val {
+  font-family: var(--font-head);
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.rp-kpi--hot .rp-kpi__lbl,
+.rp-kpi--hot .rp-kpi__val {
+  color: var(--on-fill);
+}
+
+/* ── Export Configurator Side Card ── */
+.rp-formats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rp-fmt-btn {
+  min-height: 70px;
+  padding: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hair);
+  background: var(--navrow-bg);
+  color: var(--text);
+  display: grid;
+  gap: 3px;
+  text-align: right;
+  cursor: pointer;
+}
+
+.rp-fmt-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-2);
+  color: var(--text-strong);
+}
+
+.rp-fmt-btn strong {
+  font-family: var(--font-head);
+  font-size: 15px;
+  color: var(--text-strong);
+}
+
+.rp-fmt-btn span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rp-opt-list {
+  display: grid;
+  gap: 7px;
+}
+
+.rp-opt {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hair);
+  background: var(--navrow-bg);
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rp-opt__box {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--border-control);
+  background: var(--surface-card);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.rp-opt.is-checked .rp-opt__box {
+  background: var(--fill);
+  color: var(--on-fill);
+  border-color: transparent;
+}
+
+/* ── Retention & Recent Exports ── */
+.rp-ret-list {
+  display: grid;
+  gap: 10px;
+}
+
+.rp-ret-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-control);
+  background: var(--navrow-bg);
+  border: 1px solid var(--hair);
+}
+
+.rp-ret-item__ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.rp-exports {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+
+.rp-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ── Slot Report Mobile Card & Links ── */
+.rp-slot-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  font-weight: 700;
+  color: var(--text-strong);
+  text-decoration: none;
+}
+
+.rp-slot-link:hover {
+  text-decoration: underline;
+}
+
+.rp-mcard {
+  background: var(--navrow-bg);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-input);
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rp-mcard__right {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rp-mcard__left {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  flex: none;
+}

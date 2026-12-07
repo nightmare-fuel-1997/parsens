@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>پارسنس — پایش محیطی</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23304C89'/%3E%3Cpath d='M18.5 18.8V8.5a2.5 2.5 0 0 0-5 0v10.3a4.5 4.5 0 1 0 5 0' fill='none' stroke='%23E8E5DA' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <script>
+      // Set the theme before React runs so the page never flashes the wrong theme.
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem('parsense-theme'); } catch (e) {}
+        if (t !== 'light' && t !== 'dark') {
+          t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = t;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,226 @@
+/* Interactive Spotlight Guided Tour overlay matching Concept 5 tokens (Light & Dark). */
+
+.ps-tour-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  pointer-events: none;
+}
+
+.ps-tour-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  transition: background-color 0.2s ease;
+}
+
+.ps-tour-backdrop.is-dimmed {
+  background: rgba(12, 16, 24, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.ps-tour-backdrop.is-passthrough {
+  background: transparent;
+}
+
+.ps-tour-spotlight {
+  position: fixed;
+  border-radius: 16px;
+  border: 2px solid var(--accent-2);
+  box-shadow:
+    0 0 0 9999px rgba(12, 16, 24, 0.60),
+    0 0 0 5px var(--accent-soft);
+  pointer-events: none;
+  transition:
+    top 0.22s ease,
+    left 0.22s ease,
+    width 0.22s ease,
+    height 0.22s ease;
+}
+
+.ps-tour-card {
+  position: fixed;
+  z-index: 1202;
+  pointer-events: auto;
+  background: var(--surface-card);
+  color: var(--text);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-card);
+  padding: 16px 18px;
+  box-shadow: 0 22px 48px -18px rgba(12, 16, 24, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition:
+    top 0.22s ease,
+    left 0.22s ease;
+}
+
+.ps-tour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ps-tour-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ps-tour-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--on-fill);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ps-tour-page {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-tour-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid var(--hair);
+  background: var(--surface-subtle);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+
+.ps-tour-close:hover {
+  background: var(--accent-soft);
+}
+
+.ps-tour-title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.4;
+  color: var(--text-strong);
+}
+
+.ps-tour-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.ps-tour-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ps-tour-tip svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.ps-tour-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.ps-tour-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-control);
+  cursor: pointer;
+  transition: width 0.16s ease, background-color 0.16s ease;
+}
+
+.ps-tour-dot.is-active {
+  width: 20px;
+  background: var(--fill);
+}
+
+.ps-tour-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+
+.ps-tour-foot-start {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ps-tour-link {
+  background: transparent;
+  border: 0;
+  padding: 4px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ps-tour-link:hover {
+  color: var(--text-strong);
+  text-decoration: underline;
+}
+
+.ps-tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sh-help-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border-control);
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sh-help-btn:hover {
+  background: var(--accent-soft);
+}

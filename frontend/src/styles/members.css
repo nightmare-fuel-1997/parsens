@@ -1,0 +1,621 @@
+/* Concept 5 Screen 7: Members & Access Scopes (AccountRoleScope Tree + Capability Matrix) */
+
+.mb-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+.mb-wrap > * {
+  min-width: 0;
+}
+
+.mb-wrap a:has(> .ps-btn) {
+  display: inline-flex;
+  text-decoration: none;
+}
+
+/* Header Card */
+.mb-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mb-top__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: clamp(20px, 2.3vw, 25px);
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.mb-top__sub {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.mb-top__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mb-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 210px;
+  flex: 1 1 210px;
+}
+
+.mb-search svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.mb-search input {
+  width: 100%;
+  padding-inline-start: 36px;
+}
+
+@media (max-width: 600px) {
+  .mb-top__controls {
+    width: 100%;
+  }
+  .mb-search {
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+}
+
+/* Two-Column Workspace: Members Table (main) + Scope Inspector */
+.mb-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .mb-layout {
+    grid-template-columns: minmax(0, 1.45fr) minmax(320px, 370px);
+  }
+}
+
+.mb-main,
+.mb-inspector {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Role KPI Summary Cards */
+.mb-role-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .mb-role-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mb-kpi {
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  padding: 13px 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--hair);
+  background: var(--surface-card);
+  color: var(--text);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mb-kpi:hover {
+  border-color: var(--border-control);
+}
+
+.mb-kpi__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mb-kpi__role {
+  font-family: var(--font-head);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mb-kpi__code {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mb-kpi__count {
+  font-family: var(--font-head);
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.mb-kpi__desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.mb-kpi--active {
+  background: var(--fill);
+  border-color: var(--fill);
+  color: var(--on-fill);
+}
+
+.mb-kpi--active .mb-kpi__role,
+.mb-kpi--active .mb-kpi__code,
+.mb-kpi--active .mb-kpi__count,
+.mb-kpi--active .mb-kpi__desc {
+  color: var(--on-fill);
+}
+
+/* Members List Card */
+.mb-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mb-list-head__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.mb-list-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mb-chip {
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-control);
+  background: var(--surface-card);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mb-chip--active {
+  background: var(--fill);
+  border-color: var(--fill);
+  color: var(--on-fill);
+}
+
+/* Member Identity Cell & Avatar */
+.mb-person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mb-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-head);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.mb-avatar--lg {
+  width: 44px;
+  height: 44px;
+  font-size: 15px;
+}
+
+.mb-avatar--owner {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.mb-avatar--operator {
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  border: 1px solid var(--accent);
+}
+
+.mb-avatar--viewer {
+  background: var(--surface-subtle);
+  color: var(--text);
+  border: 1px solid var(--hair);
+}
+
+.mb-person__info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mb-person__name {
+  font-weight: 700;
+  color: var(--text-strong);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mb-person__sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mb-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mb-auth-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.mb-auth-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.mb-inactive-row {
+  opacity: 0.72;
+}
+
+/* Mobile Member Card */
+.mb-mcard {
+  width: 100%;
+  text-align: start;
+  padding: 13px 14px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--hair);
+  background: var(--surface-card);
+  color: var(--text);
+  display: grid;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.mb-mcard--selected {
+  border-color: var(--accent-2);
+  background: var(--accent-soft);
+}
+
+.mb-mcard__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mb-mcard__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Pending Invitations */
+.mb-invite {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px dashed var(--border-control);
+  border-radius: var(--radius-input);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mb-invite__info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mb-invite__contact {
+  font-weight: 700;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.mb-invite__meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mb-invite__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Scope Inspector Panel */
+.mb-inspector-card {
+  display: grid;
+  gap: 14px;
+}
+
+@media (min-width: 1024px) {
+  .mb-inspector {
+    position: sticky;
+    top: 78px;
+  }
+}
+
+.mb-prof {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.mb-prof__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.mb-prof__sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mb-sec {
+  display: grid;
+  gap: 8px;
+}
+
+.mb-sec__label {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* AccountRoleScope Tree */
+.mb-scope-tree {
+  display: grid;
+  gap: 6px;
+}
+
+.mb-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mb-scope-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--hair);
+  background: var(--surface-card);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: start;
+  font-size: 13px;
+  font-weight: 600;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mb-scope-btn:hover:not(:disabled) {
+  border-color: var(--accent-2);
+}
+
+.mb-scope-btn--checked {
+  border-color: var(--accent-2);
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  font-weight: 700;
+}
+
+.mb-scope-btn:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.mb-scope-btn__main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.mb-scope-btn__meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.mb-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  border: 1.5px solid var(--border-control);
+  background: var(--surface-card);
+  color: var(--on-fill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mb-scope-btn--checked .mb-check {
+  border-color: var(--fill);
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.mb-expand-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--hair);
+  background: var(--surface-subtle);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mb-scope-children {
+  padding-inline-start: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+/* Role Capability Matrix */
+.mb-matrix-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-input);
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.mb-matrix-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.mb-matrix-row--denied {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.mb-matrix-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mb-matrix-icon--allow {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.mb-matrix-icon--deny {
+  background: var(--surface-card);
+  border: 1px solid var(--hair);
+  color: var(--text-muted);
+}
+
+/* Action Footer */
+.mb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+
+.mb-actions .ps-btn {
+  flex: 1 1 130px;
+}
+
+.mb-btn-danger {
+  color: var(--text-strong);
+  border-color: var(--border-control);
+}
+
+.mb-modal-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.mb-modal-fields .ps-input {
+  width: 100%;
+  min-width: 0;
+}

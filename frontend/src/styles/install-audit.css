@@ -1,0 +1,561 @@
+/* Concept 5 Screen 8: Install Requests (Stepper + installer_session) & Audit Log (AccountActivityLog) */
+
+.ia-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+.ia-wrap > * {
+  min-width: 0;
+}
+
+.ia-wrap a:has(> .ps-btn) {
+  display: inline-flex;
+  text-decoration: none;
+}
+
+/* Mobile quick route tabs (Desktop topbar already has both links) */
+.ia-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  background: var(--surface-card);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-card);
+  padding: 5px;
+  box-shadow: var(--shadow-card);
+}
+
+@media (min-width: 768px) {
+  .ia-subtabs {
+    display: none;
+  }
+}
+
+.ia-subtab {
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ia-subtab--active {
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+/* Hero Active Request Card */
+.ia-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.ia-hero__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ia-eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ia-hero__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.ia-hero__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: clamp(19px, 2.2vw, 24px);
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.ia-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Override Stepper min-width so 6 steps never overflow 768px */
+.ia-stepper .ps-step {
+  min-width: 0;
+}
+
+.ia-hero__split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+@media (min-width: 960px) {
+  .ia-hero__split {
+    grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.95fr);
+    align-items: stretch;
+  }
+}
+
+.ia-kv-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.ia-kv {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-input);
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ia-kv__k {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ia-kv__v {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ia-kv__v .num {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Active installer_session Box */
+.ia-session-box {
+  background: var(--fill);
+  color: var(--on-fill);
+  border-radius: var(--radius-card);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ia-session-box * {
+  color: var(--on-fill);
+}
+
+.ia-session-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ia-session-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--on-fill);
+  color: var(--on-fill);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ia-session-scope {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ia-session-mid {
+  display: grid;
+  gap: 4px;
+  text-align: end;
+}
+
+.ia-countdown {
+  font-family: var(--font-head);
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--on-fill);
+}
+
+.ia-progress {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--overlay-on-fill);
+  overflow: hidden;
+}
+
+.ia-progress__bar {
+  height: 100%;
+  background: var(--on-fill);
+  border-radius: var(--radius-pill);
+  transition: width 0.6s linear;
+}
+
+.ia-session-foot {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ia-status-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-card);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Bottom 2-Column Split: Request History + Audit Preview */
+.ia-bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .ia-bottom {
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr);
+  }
+}
+
+.ia-bottom > *,
+.ia-req-list,
+.ia-audit-list {
+  min-width: 0;
+}
+
+.ia-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ia-card-head__title {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+.ia-req-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ia-req-item {
+  width: 100%;
+  min-width: 0;
+  min-height: 58px;
+  text-align: start;
+  padding: 10px 12px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--hair);
+  background: var(--surface-card);
+  color: var(--text);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ia-req-item .ps-pill {
+  flex: none;
+}
+
+.ia-req-item:hover {
+  border-color: var(--accent-2);
+}
+
+.ia-req-item--selected {
+  border-color: var(--accent-2);
+  background: var(--accent-soft);
+}
+
+.ia-req-item__lead {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.ia-req-item__info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ia-req-item__title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ia-req-item__sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Filter Chips */
+.ia-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ia-chip {
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-control);
+  background: var(--surface-card);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ia-chip--active {
+  background: var(--fill);
+  border-color: var(--fill);
+  color: var(--on-fill);
+}
+
+/* Audit Preview Rows */
+.ia-audit-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.ia-audit-row {
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  text-align: start;
+  padding: 9px 10px;
+  border-radius: var(--radius-input);
+  border: 1px solid transparent;
+  background: var(--surface-card);
+  color: var(--text);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ia-audit-row:hover {
+  background: var(--surface-subtle);
+  border-color: var(--hair);
+}
+
+.ia-audit-row__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.ia-audit-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ia-audit-icon--staff {
+  background: var(--warn);
+  color: var(--on-warn);
+}
+
+.ia-audit-icon--system {
+  background: var(--accent-soft);
+  color: var(--text-strong);
+}
+
+.ia-audit-icon--member {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hair);
+  color: var(--text);
+}
+
+.ia-audit-row__body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.ia-audit-row__title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ia-audit-row__sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ia-audit-row__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.ia-link-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  text-decoration: none;
+}
+
+.ia-link-more:hover {
+  text-decoration: underline;
+}
+
+/* Full Audit Log Page (/audit) */
+.ia-reconcile {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .ia-reconcile {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .ia-reconcile {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ia-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ia-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 200px;
+  flex: 1 1 200px;
+}
+
+.ia-search svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.ia-search input {
+  width: 100%;
+  padding-inline-start: 36px;
+}
+
+.ia-slot-select {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ia-field .ps-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.ia-audit-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.ia-json-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-input);
+  padding: 12px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-strong);
+  margin: 0;
+}

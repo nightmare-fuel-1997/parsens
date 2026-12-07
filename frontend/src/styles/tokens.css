@@ -1,0 +1,66 @@
+/* Parsense Concept 5 design tokens.
+   Light = «کتان و آبی کاشی», Dark = «شیشه‌دودی مریم‌گلی».
+   Components read only these variables; the theme switches via data-theme on <html>. */
+:root {
+  --surface-page: #E8E5DA;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #E8E5DA;
+  --navrow-bg: #F8F7F4;
+  --text: #304C89;
+  /* 0.88 keeps muted text ≥ 4.5:1 on the linen page (0.78 measured 4.05:1). */
+  --text-muted: rgba(48, 76, 137, 0.88);
+  --text-strong: #12161D;
+  --accent: #9EB7E5;
+  --accent-soft: rgba(158, 183, 229, 0.26);
+  --accent-2: #648DE5;
+  --warn: #CDC392;
+  --fill: #304C89;
+  --on-fill: #E8E5DA;
+  --on-accent: #12161D;
+  --on-warn: #12161D;
+  --hair: rgba(48, 76, 137, 0.10);
+  --border-control: rgba(100, 141, 229, 0.28);
+  --overlay-on-fill: rgba(232, 229, 218, 0.16);
+  --overlay-on-warn: rgba(18, 22, 29, 0.14);
+  --overlay-on-warn-soft: rgba(255, 255, 255, 0.34);
+  --chart-grid: rgba(48, 76, 137, 0.10);
+  --chart-hatch: rgba(48, 76, 137, 0.22);
+  --shadow-card: 0 10px 24px -16px rgba(48, 76, 137, 0.24);
+
+  --radius-card: 18px;
+  --radius-input: 14px;
+  --radius-control: 12px;
+  --radius-pill: 999px;
+
+  --font-body: 'Estedad', 'Vazirmatn', system-ui, sans-serif;
+  --font-head: 'Vazirmatn', 'Estedad', sans-serif;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --surface-page: #12161D;
+  --surface-card: #1A2029;
+  --surface-subtle: #12161D;
+  --navrow-bg: #161B23;
+  --text: #F0EAD2;
+  --text-muted: rgba(240, 234, 210, 0.68);
+  --text-strong: #FAF6E6;
+  --accent: #C5D397;
+  --accent-soft: rgba(197, 211, 151, 0.20);
+  --accent-2: #DDE5B6;
+  --warn: #A98467;
+  --fill: #C5D397;
+  --on-fill: #12161D;
+  --on-accent: #12161D;
+  --on-warn: #12161D;
+  --hair: rgba(240, 234, 210, 0.10);
+  --border-control: rgba(197, 211, 151, 0.24);
+  --overlay-on-fill: rgba(18, 22, 29, 0.14);
+  --overlay-on-warn: rgba(18, 22, 29, 0.14);
+  /* Slight lighten keeps --on-warn (#12161D) well above 4.5:1 on #A98467. */
+  --overlay-on-warn-soft: rgba(255, 255, 255, 0.10);
+  --chart-grid: rgba(240, 234, 210, 0.10);
+  --chart-hatch: rgba(240, 234, 210, 0.22);
+  --shadow-card: none;
+  color-scheme: dark;
+}
