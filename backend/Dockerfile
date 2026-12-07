@@ -43,5 +43,5 @@ RUN mkdir -p /app/media /app/static && chown appuser:appuser /app/media /app/sta
 USER appuser
 RUN python manage.py collectstatic --noinput --clear -v1
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import socket; s=socket.create_connection(('127.0.0.1',8000),4); s.sendall(b'GET /api/v1/health/ HTTP/1.0\r\nHost: localhost\r\n\r\n'); assert s.recv(64).startswith(b'HTTP/')" || exit 1
+    CMD python -c "import socket; s=socket.create_connection(('127.0.0.1',8000),4); s.sendall(b'GET /api/v1/health/ HTTP/1.0\r\nHost: localhost\r\n\r\n'); r=s.recv(64); assert r.startswith((b'HTTP/1.0 200', b'HTTP/1.1 200'))" || exit 1
 CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "config.asgi:application"]

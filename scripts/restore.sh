@@ -118,14 +118,14 @@ rm -f "$ERRFILE"
 
 # 5. prove the result instead of assuming it
 echo "==> verification"
-docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d "$TARGET" -tA -F'=' <<'SQL'
+docker exec -i "$CONTAINER" psql -U "$ADMIN_USER" -d "$TARGET" -v ON_ERROR_STOP=1 -tA -F'=' <<'SQL' || die "verification query failed on $TARGET"
 SELECT 'organizations', count(*) FROM organizations
-UNION ALL SELECT 'gateway_slots', count(*) FROM gateway_slots
+UNION ALL SELECT 'sensor_slots', count(*) FROM sensor_slots
 UNION ALL SELECT 'mqtt_device_credentials', count(*) FROM mqtt_device_credentials
 UNION ALL SELECT 'sensor_telemetry', count(*) FROM sensor_telemetry
 UNION ALL SELECT 'metric_hourly_aggregates', count(*) FROM metric_hourly_aggregates
 UNION ALL SELECT 'alert_instances', count(*) FROM alert_instances
-UNION ALL SELECT 'gateway_commands', count(*) FROM gateway_commands
+UNION ALL SELECT 'device_commands', count(*) FROM device_commands
 ORDER BY 1;
 SQL
 
@@ -142,3 +142,6 @@ if [[ "$HYPER" -lt 2 ]]; then
 fi
 
 echo "==> OK: '$TARGET' restored cleanly (pg_restore exit 0, hypertables intact)"
+if [[ "$TARGET" == "$LIVE_DB" ]]; then
+  echo "NOTE: --no-privileges omitted role grants; re-run bash scripts/prod_bootstrap.sh before starting app services."
+fi

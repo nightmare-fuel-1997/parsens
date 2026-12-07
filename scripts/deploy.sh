@@ -30,7 +30,7 @@ COMPOSE=(-p parsense --env-file .env -f docker-compose.prod.yml)
 # tag that is not already local tries to PULL ghcr.io/… and fails. The override
 # only adds `build:` stanzas; runtime config is byte-identical prod.
 [[ -f docker-compose.vps.yml ]] && COMPOSE+=(-f docker-compose.vps.yml)
-[[ -f docker-compose.rehearsal.yml ]] && COMPOSE+=(-f docker-compose.rehearsal.yml)
+[[ "${REHEARSAL:-0}" == "1" && -f docker-compose.rehearsal.yml ]] && COMPOSE+=(-f docker-compose.rehearsal.yml)
 APP_SERVICES=(daphne celery-worker celery-beat subscriber-01 subscriber-02)
 # Tag-driven deploys never rebuild implicitly: the image for $TAG must already
 # exist (built and tagged by the release step). A missing tag fails fast here
