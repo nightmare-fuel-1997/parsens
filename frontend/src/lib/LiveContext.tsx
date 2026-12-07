@@ -36,6 +36,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const [counts, setCounts] = useState<ShellCounts>(DEFAULT_COUNTS);
   const listenersRef = useRef(new Set<AlertListener>());
   const sockRef = useRef<ParsenseSocket | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
 
   const activeOrgId = session?.orgId ?? user?.org_id ?? null;
   const inTenantScope = status === 'authenticated' && Boolean(activeOrgId) && (!user?.is_platform_staff || Boolean(session));
@@ -43,17 +44,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const refreshCounts = useCallback(async () => {
     if (status !== 'authenticated' || !user) return;
     if (user.is_platform_staff && !session) {
-      const [reqRes, orgsRes] = await Promise.allSettled([
-        api<unknown[]>('/provisioning/requests/?status=pending'),
-        api<unknown[]>('/platform/orgs/'),
-      ]);
+      if (user.staff_role === 'hardware') return;
+      const reqRes = await api<unknown[]>('/provisioning/requests/?status=pending').catch(() => null);
       setCounts((prev) => ({
         ...prev,
-        pendingInstalls: reqRes.status === 'fulfilled' && Array.isArray(reqRes.value) ? reqRes.value.length : prev.pendingInstalls,
-        openSupportSessions:
-          orgsRes.status === 'fulfilled' && Array.isArray(orgsRes.value)
-            ? prev.openSupportSessions
-            : prev.openSupportSessions,
+        pendingInstalls: Array.isArray(reqRes) ? reqRes.length : prev.pendingInstalls,
       }));
       return;
     }
@@ -72,6 +67,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       openSupportSessions: 0,
     });
   }, [status, user, session, activeOrgId]);
+
+  const refreshCountsRef = useRef(refreshCounts);
+  refreshCountsRef.current = refreshCounts;
 
   useEffect(() => {
     void refreshCounts();
@@ -100,16 +98,26 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       onMessage: (payload) => {
         setLastUpdatedAt(Date.now());
         listenersRef.current.forEach((fn) => fn(payload));
-        void refreshCounts();
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current);
+        }
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null;
+          void refreshCountsRef.current();
+        }, 1500);
       },
     });
     sockRef.current = sock;
     sock.connect();
     return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
       sock.disconnect();
       if (sockRef.current === sock) sockRef.current = null;
     };
-  }, [status, inTenantScope, activeOrgId, refreshCounts]);
+  }, [status, inTenantScope, activeOrgId]);
 
   const reconnectNow = useCallback(() => {
     sockRef.current?.connect();

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { clearPendingStaffAuth, peekPendingStaffAuth } from '../auth/pendingStaffAuth';
 import type { MfaSetupResponse } from '../auth/types';
 import { AuthMobileHero, AuthSteps, KashiBackdrop } from '../components/auth/AuthChrome';
 import { Button } from '../components/ui/Button';
@@ -11,13 +12,6 @@ import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { useToast } from '../components/ui/Toast';
 import { errorMessage } from '../lib/errors';
 import { faNum, jalaliDate, mmss, toLatinDigits } from '../lib/format';
-
-interface RoutePrefill {
-  identifier?: string;
-  secret?: string;
-  enrolled?: boolean;
-  from?: string;
-}
 
 const STAFF_STEPS = [
   { label: 'ایمیل و رمز عبور' },
@@ -56,15 +50,18 @@ const STAFF_ROLES_INFO = [
 export function StaffLoginPage() {
   const { loginWithPassword, setupMfa, confirmMfa } = useAuth();
   const { push } = useToast();
-  const location = useLocation();
-  const prefill = (location.state as RoutePrefill | null) ?? null;
+  const [handoff] = useState(() => peekPendingStaffAuth());
 
-  const [identifier, setIdentifier] = useState(prefill?.identifier ?? '');
-  const [secret, setSecret] = useState(prefill?.secret ?? '');
+  useEffect(() => {
+    clearPendingStaffAuth();
+  }, []);
+
+  const [identifier, setIdentifier] = useState(handoff?.identifier ?? '');
+  const [secret, setSecret] = useState(handoff?.secret ?? '');
   const [step, setStep] = useState<'credentials' | 'totp'>(
-    prefill?.identifier && prefill?.secret && prefill.enrolled !== undefined ? 'totp' : 'credentials',
+    handoff?.identifier && handoff?.secret && handoff.enrolled !== undefined ? 'totp' : 'credentials',
   );
-  const [enrolled, setEnrolled] = useState<boolean>(prefill?.enrolled ?? true);
+  const [enrolled, setEnrolled] = useState<boolean>(handoff?.enrolled ?? true);
   const [enrollment, setEnrollment] = useState<MfaSetupResponse | null>(null);
   const [useRecovery, setUseRecovery] = useState(false);
   const [totpCode, setTotpCode] = useState('');

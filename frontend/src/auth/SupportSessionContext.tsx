@@ -46,7 +46,13 @@ function readStoredSession(): SupportSessionInfo | null {
 
 export function SupportSessionProvider({ children }: { children: ReactNode }) {
   const { user, status } = useAuth();
-  const [session, setSession] = useState<SupportSessionInfo | null>(() => readStoredSession());
+  const [session, setSession] = useState<SupportSessionInfo | null>(() => {
+    const stored = readStoredSession();
+    if (stored?.accessToken) {
+      tokens.setScopedAccess(stored.accessToken);
+    }
+    return stored;
+  });
 
   // Clear scoped support session whenever auth logs out or switches away from platform staff.
   useEffect(() => {

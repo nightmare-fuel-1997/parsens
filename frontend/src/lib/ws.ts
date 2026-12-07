@@ -21,7 +21,7 @@ export class ParsenseSocket {
   private ws: WebSocket | null = null;
   private closedByCaller = false;
   private attempt = 0;
-  private retryTimer: number | null = null;
+  private openSeq = 0;
   private tickTimer: number | null = null;
   private countdownSec = 0;
 
@@ -44,6 +44,7 @@ export class ParsenseSocket {
 
   disconnect() {
     this.closedByCaller = true;
+    this.openSeq += 1;
     this.clearTimers();
     if (this.ws) {
       this.ws.close(1000, 'caller disconnect');
@@ -66,6 +67,7 @@ export class ParsenseSocket {
 
   private async openSocket(refreshedOnce = false) {
     if (this.closedByCaller) return;
+    const seq = ++this.openSeq;
     if (this.ws) {
       const prev = this.ws;
       this.ws = null;
@@ -77,8 +79,8 @@ export class ParsenseSocket {
     }
     this.cb.onStateChange?.(this.attempt === 0 ? 'connecting' : 'reconnecting', 0);
     const url = await wsUrl(this.path);
-    if (!url || this.closedByCaller) {
-      this.scheduleRetry();
+    if (!url || this.closedByCaller || seq !== this.openSeq) {
+      if (!this.closedByCaller && seq === this.openSeq) this.scheduleRetry();
       return;
     }
 
@@ -119,6 +121,10 @@ export class ParsenseSocket {
         return;
       }
       if (evt.code === 4401 && !refreshedOnce) {
+        if (tokens.scopedAccess) {
+          this.cb.onStateChange?.('forbidden', 0);
+          return;
+        }
         const fresh = await tokens.forceRefresh();
         if (fresh && !this.closedByCaller) {
           void this.openSocket(true);
@@ -155,10 +161,6 @@ export class ParsenseSocket {
   }
 
   private clearTimers() {
-    if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
     if (this.tickTimer !== null) {
       window.clearInterval(this.tickTimer);
       this.tickTimer = null;

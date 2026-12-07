@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { setPendingStaffAuth } from '../auth/pendingStaffAuth';
 import { orgRoleLabel } from '../auth/permissions';
 import { AuthMobileHero, AuthSteps, KashiBackdrop } from '../components/auth/AuthChrome';
 import { ConnectionBanner } from '../components/states/ConnectionBanner';
@@ -97,9 +98,10 @@ export function LoginPage() {
     void run(async () => {
       const r = await loginWithPassword(id, secret);
       if (!r.ok && r.mfaRequired) {
+        setPendingStaffAuth({ identifier: id, secret, enrolled: r.enrolled });
         navigate('/staff/login', {
           replace: true,
-          state: { identifier: id, secret, enrolled: r.enrolled, from },
+          state: { from },
         });
         return;
       }

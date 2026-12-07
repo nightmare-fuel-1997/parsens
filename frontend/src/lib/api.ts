@@ -22,6 +22,7 @@ export class ApiError extends Error {
 let access: string | null = null;
 let scopedAccess: string | null = null;
 let refreshing: Promise<string | null> | null = null;
+let authGeneration = 0;
 const clearListeners = new Set<() => void>();
 const expireListeners = new Set<() => void>();
 
@@ -55,6 +56,7 @@ export const tokens = {
     scopedAccess = token;
   },
   clear() {
+    authGeneration += 1;
     access = null;
     scopedAccess = null;
     try {
@@ -99,6 +101,7 @@ function refreshAccess(): Promise<string | null> {
   const refresh = readRefresh();
   if (!refresh) return Promise.resolve(null);
   if (!refreshing) {
+    const gen = authGeneration;
     refreshing = (async () => {
       try {
         const res = await fetch(`${BASE}/auth/token/refresh/`, {
@@ -106,6 +109,9 @@ function refreshAccess(): Promise<string | null> {
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ refresh }),
         });
+        if (gen !== authGeneration) {
+          return null;
+        }
         if (!res.ok) {
           // 401 = expired or revoked session: drop it and notify expire listeners.
           if (res.status === 401) {
@@ -115,6 +121,9 @@ function refreshAccess(): Promise<string | null> {
           return null;
         }
         const data = parse(await res.text()) as { access?: string } | null;
+        if (gen !== authGeneration) {
+          return null;
+        }
         access = data?.access ?? null;
         return access;
       } catch {
@@ -194,10 +203,18 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
 
 /** Authenticated binary download (CSV/XLSX Jalali exports). */
 export async function apiDownload(path: string, fallbackFilename: string): Promise<void> {
-  const token = await tokens.ensureAccess();
-  const res = await fetch(BASE + path, {
+  let token = await tokens.ensureAccess();
+  let res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   });
+  if (res.status === 401 && !scopedAccess) {
+    token = await tokens.forceRefresh();
+    if (token) {
+      res = await fetch(BASE + path, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+  }
   if (!res.ok) throw new ApiError(res.status, parse(await res.text()));
   const blob = await res.blob();
   const cd = res.headers.get('content-disposition');
@@ -209,7 +226,7 @@ export async function apiDownload(path: string, fallbackFilename: string): Promi
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** WebSocket URL for /ws/... — browsers cannot set headers, so the JWT goes in ?token=. */
