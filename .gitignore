@@ -27,6 +27,8 @@ backend/media/
 
 # --- Node ---
 node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
 
 # --- Editors / OS ---
 .vscode/
@@ -67,7 +69,9 @@ graphify-out/
 
 # --- Local MCP / QA scratch ---
 .mcp.json
+.sharrowkin/
 .sim-scaffold*/
 .tmp-qa/
 *.patch
+nginx/nginx.conf.test
 ops/qa-harness/test_unit_password.txt
