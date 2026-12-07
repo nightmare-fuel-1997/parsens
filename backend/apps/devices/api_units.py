@@ -42,6 +42,12 @@ from apps.tenants.context import admin_alias
 LIST_LIMIT = 200
 
 
+def _is_infra_unit(unit: DeviceUnit) -> bool:
+    hw = (unit.hardware_id or "").strip().lower()
+    model = (unit.model or "").strip().upper()
+    return hw.startswith("infra:") or model.startswith("INFRA-")
+
+
 def _audit(request, action: str, unit_id: str, details: dict) -> None:
     PlatformAuditLog.objects.create(
         actor=request.user if request.user.is_authenticated else None,
@@ -99,6 +105,8 @@ def unit_collection(request):
         if denied is not None:
             return denied
         qs = DeviceUnit.objects.order_by("-created_at")
+        if request.query_params.get("include_infra") not in {"1", "true"}:
+            qs = qs.exclude(hardware_id__istartswith="infra:").exclude(model__istartswith="INFRA-")
         state = request.query_params.get("state")
         if state:
             qs = qs.filter(state=state)
@@ -202,7 +210,21 @@ def unit_credential(request, unit_id: str):
     unit = DeviceUnit.objects.filter(unit_id=unit_id).first()
     if unit is None:
         return Response({"error": "unit not found"}, status=404)
+    if _is_infra_unit(unit):
+        _audit(
+            request,
+            "FACTORY_UNIT_ROTATE_REJECTED",
+            unit.unit_id,
+            {"reason": "سرویس داخلی سرور قابل تغییر نیست"},
+        )
+        return Response({"error": "infrastructure unit cannot be modified"}, status=409)
     if unit.state in {"RETIRED", "REVOKED"}:
+        _audit(
+            request,
+            "FACTORY_UNIT_ROTATE_REJECTED",
+            unit.unit_id,
+            {"reason": f"وضعیت دستگاه: {unit.state}"},
+        )
         return Response({"error": f"unit is {unit.state}"}, status=409)
 
     new_password = secrets.token_urlsafe(32)
@@ -249,7 +271,21 @@ def unit_claim_code(request, unit_id: str):
     unit = DeviceUnit.objects.filter(unit_id=unit_id).first()
     if unit is None:
         return Response({"error": "unit not found"}, status=404)
+    if _is_infra_unit(unit):
+        _audit(
+            request,
+            "FACTORY_UNIT_CLAIM_REJECTED",
+            unit.unit_id,
+            {"reason": "سرویس داخلی سرور قابل تغییر نیست"},
+        )
+        return Response({"error": "infrastructure unit cannot be modified"}, status=409)
     if unit.state != "REGISTERED":
+        _audit(
+            request,
+            "FACTORY_UNIT_CLAIM_REJECTED",
+            unit.unit_id,
+            {"reason": f"وضعیت دستگاه: {unit.state}"},
+        )
         return Response({"error": f"cannot reissue claim code in state {unit.state}"}, status=409)
 
     claim_code = secrets.token_hex(8).upper()
@@ -291,7 +327,21 @@ def unit_retire(request, unit_id: str):
     unit = DeviceUnit.objects.filter(unit_id=unit_id).first()
     if unit is None:
         return Response({"error": "unit not found"}, status=404)
+    if _is_infra_unit(unit):
+        _audit(
+            request,
+            "FACTORY_UNIT_RETIRE_REJECTED",
+            unit.unit_id,
+            {"reason": "سرویس داخلی سرور قابل بازنشستگی نیست"},
+        )
+        return Response({"error": "infrastructure unit cannot be modified"}, status=409)
     if unit.state == "BOUND":
+        _audit(
+            request,
+            "FACTORY_UNIT_RETIRE_REJECTED",
+            unit.unit_id,
+            {"reason": "دستگاه به جایگاه فعال متصل است"},
+        )
         return Response({"error": "unit is BOUND to a SensorSlot — use replace-unit first"}, status=409)
 
     now = timezone.now()

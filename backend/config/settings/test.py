@@ -15,6 +15,7 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # noqa: F4
 
 CELERY_TASK_ALWAYS_EAGER = True
 CELERY_EAGER_PROPAGATES = True
+TELEGRAM_ERROR_REPORTING_ENABLED = False
 
 MEDIA_ROOT = Path(tempfile.gettempdir()) / "parsense-test-media"
 

@@ -54,36 +54,47 @@ BEGIN
   ELSE
     RAISE NOTICE 'deferred: mqtt_acl_rules does not exist yet (pre-migrate pass)';
   END IF;
-  IF to_regclass('public.gateway_slots') IS NOT NULL THEN
-    GRANT SELECT ON gateway_slots TO emqx_auth;
+  IF to_regclass('public.device_units') IS NOT NULL THEN
+    GRANT SELECT ON device_units TO emqx_auth;
   ELSE
-    RAISE NOTICE 'deferred: gateway_slots does not exist yet (pre-migrate pass)';
+    RAISE NOTICE 'deferred: device_units does not exist yet (pre-migrate pass)';
+  END IF;
+  IF to_regclass('public.sensor_slots') IS NOT NULL THEN
+    GRANT SELECT ON sensor_slots TO emqx_auth;
+  ELSE
+    RAISE NOTICE 'deferred: sensor_slots does not exist yet (pre-migrate pass)';
   END IF;
 END
 $$;
 SQL
 
-echo "== 3. subscriber tier credentials (shared-subscription group members)"
+echo "== 3. subscriber & publisher tier credentials"
 # Runs as parsense_admin: seeding PLATFORM infrastructure (org + slots)
 # through FORCE-RLS as the app role is correctly fail-closed — the admin role
 # (BYPASSRLS) is the sanctioned bootstrap path, same as migrate.
 run_seed () {  # client-id username password
   $COMPOSE run --rm --no-deps \
     -e DATABASE_URL="postgres://$POSTGRES_ADMIN_USER:$POSTGRES_ADMIN_PASSWORD@postgres:5432/$DATABASE_NAME" \
+    -e DATABASE_ADMIN_URL="" \
     daphne python manage.py \
     seed_subscriber_credentials --client-id "$1" --username "$2" --password "$3"
 }
-# BUG-25: the seeds need migrated tables (organizations, gateway_slots, ...).
+run_seed_pub () {  # client-id username password
+  $COMPOSE run --rm --no-deps \
+    -e DATABASE_URL="postgres://$POSTGRES_ADMIN_USER:$POSTGRES_ADMIN_PASSWORD@postgres:5432/$DATABASE_NAME" \
+    -e DATABASE_ADMIN_URL="" \
+    daphne python manage.py \
+    seed_publisher_credentials --client-id "$1" --username "$2" --password "$3"
+}
+# BUG-25: the seeds need migrated tables (organizations, sensor_slots, ...).
 # On a fresh pre-migrate volume they cannot run — defer them, exit 0.
-# NOTE: on the VPS (82.115.17.252) the compose override is
-# -f docker-compose.vps.yml instead of the rehearsal file above; re-run this
-# script AFTER manage.py migrate in both environments.
-SEEDS_READY=$($PSQL -tAc "SELECT to_regclass('public.gateway_slots') IS NOT NULL")
+SEEDS_READY=$($PSQL -tAc "SELECT to_regclass('public.sensor_slots') IS NOT NULL")
 if [ "$SEEDS_READY" = "t" ]; then
   run_seed subscriber-01 "$SUBSCRIBER_USERNAME" "$SUBSCRIBER_PASSWORD"
   run_seed subscriber-02 "$SUBSCRIBER_USERNAME_2" "$SUBSCRIBER_PASSWORD_2"
+  run_seed_pub parsense-backend "$PUBLISHER_USERNAME" "$PUBLISHER_PASSWORD"
 else
-  echo "deferred: subscriber seeds need migrated tables — re-run prod_bootstrap.sh AFTER manage.py migrate"
+  echo "deferred: mqtt seeds need migrated tables — re-run prod_bootstrap.sh AFTER manage.py migrate"
 fi
 
 echo "== bootstrap complete"

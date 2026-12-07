@@ -70,7 +70,26 @@ def _release_ws_slot(user_id: int) -> None:
         pass
 
 
-class SlotTelemetryConsumer(AsyncJsonWebsocketConsumer):
+class _SafeWsMixin:
+    """Ensures acquired WS slots in Redis are always released even on consumer crash."""
+
+    _slot_acquired = False
+
+    def _release_if_acquired(self) -> None:
+        if getattr(self, "_slot_acquired", False):
+            self._slot_acquired = False
+            if hasattr(self, "user_id"):
+                _release_ws_slot(self.user_id)
+
+    async def __call__(self, scope, receive, send):
+        self._slot_acquired = False
+        try:
+            return await super().__call__(scope, receive, send)
+        finally:
+            self._release_if_acquired()
+
+
+class SlotTelemetryConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
     """Streams real-time 1m telemetry & sub-second Live Auto-RoC frames for one SensorSlot."""
 
     async def connect(self):
@@ -87,6 +106,7 @@ class SlotTelemetryConsumer(AsyncJsonWebsocketConsumer):
             return
 
         self.user_id = user.id
+        self._slot_acquired = True
         self.org_id = str(claims["org_id"])
         self.slot_id = slot_id
         self.group_name = f"telemetry_{self.org_id}_{slot_id}"
@@ -95,9 +115,11 @@ class SlotTelemetryConsumer(AsyncJsonWebsocketConsumer):
 
     async def disconnect(self, close_code):
         if hasattr(self, "group_name"):
-            await self.channel_layer.group_discard(self.group_name, self.channel_name)
-        if hasattr(self, "user_id"):
-            _release_ws_slot(self.user_id)
+            try:
+                await self.channel_layer.group_discard(self.group_name, self.channel_name)
+            except Exception:
+                pass
+        self._release_if_acquired()
 
     async def telemetry_reading(self, event):
         await self.send_json(event["payload"])
@@ -106,7 +128,7 @@ class SlotTelemetryConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json(event["payload"])
 
 
-class OrgAlertConsumer(AsyncJsonWebsocketConsumer):
+class OrgAlertConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
     """Streams real-time alerts for an org, strictly filtered to the caller's allowed slots."""
 
     async def connect(self):
@@ -122,6 +144,7 @@ class OrgAlertConsumer(AsyncJsonWebsocketConsumer):
             return
 
         self.user_id = user.id
+        self._slot_acquired = True
         self.org_id = str(claims["org_id"])
         self.allowed_slot_ids = allowed  # None = whole org; set[int] = narrowed
         self.group_name = f"alerts_{self.org_id}"
@@ -130,9 +153,11 @@ class OrgAlertConsumer(AsyncJsonWebsocketConsumer):
 
     async def disconnect(self, close_code):
         if hasattr(self, "group_name"):
-            await self.channel_layer.group_discard(self.group_name, self.channel_name)
-        if hasattr(self, "user_id"):
-            _release_ws_slot(self.user_id)
+            try:
+                await self.channel_layer.group_discard(self.group_name, self.channel_name)
+            except Exception:
+                pass
+        self._release_if_acquired()
 
     async def alert_event(self, event):
         payload = event["payload"]

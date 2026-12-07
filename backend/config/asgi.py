@@ -16,11 +16,12 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.production")
 
 django_asgi_app = get_asgi_application()
 
+from apps.monitoring.middleware import WebSocketErrorReportingMiddleware  # noqa: E402
 from config.routing import websocket_urlpatterns  # noqa: E402  (after django setup)
 
 application = ProtocolTypeRouter(
     {
         "http": django_asgi_app,
-        "websocket": URLRouter(websocket_urlpatterns),
+        "websocket": WebSocketErrorReportingMiddleware(URLRouter(websocket_urlpatterns)),
     }
 )

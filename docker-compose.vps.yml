@@ -1,11 +1,32 @@
 # VPS build override for isolated Parsense v1.0 stack
 
 services:
+  frontend:
+    build:
+      context: ./frontend
+    container_name: parsense-frontend
+    mem_limit: 96m
+    restart: always
+
+  nginx:
+    volumes:
+      - ./nginx/nginx.conf.test:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./certbot-www:/var/www/certbot
+      - static_volume:/static
+    depends_on:
+      - daphne
+      - frontend
+
   daphne:
     build:
       context: ./backend
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    environment:
+      DJANGO_CSRF_TRUSTED_ORIGINS: "${DJANGO_CSRF_TRUSTED_ORIGINS:-}"
+      DJANGO_ALLOW_HTTP_COOKIES: "${DJANGO_ALLOW_HTTP_COOKIES:-False}"
   subscriber-01:
     build:
       context: ./backend

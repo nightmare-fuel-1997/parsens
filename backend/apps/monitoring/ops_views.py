@@ -16,9 +16,10 @@ from rest_framework.response import Response
 
 from apps.accounts.models import UserSession
 from apps.accounts.permissions import _claims, allowed_slot_ids
-from apps.auditing.models import AccountActivityLog
+from apps.auditing.models import AccountActivityLog, PlatformAuditLog
 from apps.common.jalali import format_jalali_datetime
-from apps.common.schemas import TAG_AUTH, TAG_OPS, error_responses
+from apps.common.schemas import TAG_AUTH, TAG_OPS, TAG_PLATFORM, error_responses
+from apps.tenants.context import admin_alias
 from apps.monitoring.ops_serializers import (
     AuditLogOutSerializer,
     PasswordChangeRequestSerializer,
@@ -184,3 +185,81 @@ def session_revoke(request, session_id: int):
         session.revoked_at = timezone.now()
         session.save(update_fields=["revoked_at"])
     return Response({"revoked": True, "id": session.id})
+
+
+_PLATFORM_ACTION_TITLES = {
+    "FACTORY_UNIT_REGISTERED": "ثبت سنسورپک جدید",
+    "FACTORY_UNIT_RETIRED": "بازنشستگی سنسورپک",
+    "FACTORY_UNIT_CREDENTIAL_ROTATED": "چرخش رمز اتصال دستگاه",
+    "FACTORY_UNIT_CREDENTIALS_ROTATED": "چرخش رمز اتصال دستگاه",
+    "FACTORY_UNIT_ROTATED": "چرخش رمز اتصال دستگاه",
+    "FACTORY_UNIT_CLAIM_CODE_REISSUED": "صدور مجدد کد اتصال",
+    "FACTORY_UNIT_CLAIM_CODE_ROTATED": "صدور مجدد کد اتصال",
+    "FACTORY_UNIT_CLAIM_ROTATED": "صدور مجدد کد اتصال",
+    "FACTORY_UNIT_RETIRE_REJECTED": "تلاش ناموفق بازنشستگی سنسورپک",
+    "FACTORY_UNIT_ROTATE_REJECTED": "تلاش ناموفق چرخش رمز دستگاه",
+    "FACTORY_UNIT_CLAIM_REJECTED": "تلاش ناموفق صدور کد اتصال",
+    "PLATFORM_ORG_CREATED": "ایجاد سازمان جدید",
+    "PLATFORM_ORG_CREATE_REJECTED": "تلاش ناموفق ایجاد سازمان",
+    "PLATFORM_ORG_UPDATED": "ویرایش اطلاعات سازمان",
+    "SUPPORT_SESSION_OPENED": "شروع جلسه پشتیبانی",
+    "INSTALLATION_JOB_CREATED": "تأیید و ایجاد مأموریت نصب",
+    "UNIT_BOUND_BY_INSTALLER": "اتصال سنسورپک به جایگاه",
+    "UNIT_REPLACED": "تعویض سخت‌افزار جایگاه",
+}
+
+
+def _platform_audit_summary_fa(row: PlatformAuditLog) -> str:
+    details = row.details if isinstance(row.details, dict) else {}
+    parts: list[str] = []
+    if row.target_id:
+        parts.append(f"شناسه: {row.target_id}")
+    if details.get("org_name"):
+        parts.append(f"سازمان: {details['org_name']}")
+    elif details.get("name"):
+        parts.append(f"نام: {details['name']}")
+    if details.get("hardware_id"):
+        parts.append(f"سریال: {details['hardware_id']}")
+    if details.get("incident_id"):
+        parts.append(f"تیکت: {details['incident_id']}")
+    if details.get("reason"):
+        parts.append(f"علت: {details['reason']}")
+    return " · ".join(parts) if parts else (row.target_type or "عملیات پلتفرم")
+
+
+@extend_schema(
+    tags=[TAG_PLATFORM],
+    operation_id="list_platform_audit_logs",
+    responses={200: list, **error_responses(401, 403)},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def platform_audit_logs(request):
+    if not getattr(request.user, "is_platform_staff", False):
+        return Response({"error": "platform staff required"}, status=403)
+
+    rows = (
+        PlatformAuditLog.objects.using(admin_alias())
+        .select_related("actor")
+        .order_by("-timestamp")[:300]
+    )
+    return Response(
+        [
+            {
+                "id": str(row.id),
+                "timestamp": row.timestamp.isoformat(),
+                "jalali_timestamp": format_jalali_datetime(row.timestamp),
+                "actor_username": row.actor.username if row.actor else None,
+                "actor_display_name": row.actor.username if row.actor else "سیستم",
+                "actor_role": row.actor.staff_role if row.actor else None,
+                "action": row.action,
+                "action_title_fa": _PLATFORM_ACTION_TITLES.get(row.action, row.action),
+                "target_type": row.target_type or "",
+                "target_id": row.target_id,
+                "summary_fa": _platform_audit_summary_fa(row),
+                "ip_address": row.ip_address,
+                "details": row.details,
+            }
+            for row in rows
+        ]
+    )

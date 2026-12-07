@@ -1,27 +1,12 @@
-"""MFA for platform-staff accounts — Security Architecture §4.5 (v0.7 M7-07).
+"""MFA for platform-staff accounts — Security Architecture §4.5 (optional TOTP).
 
-Policy (exact scope of the doc, nothing wider):
-- Platform-staff accounts MUST have MFA before the support surface is usable —
-  enforced at LOGIN (a staff login without a CONFIRMED enrollment is rejected
-  403 mfa_required) and at the support-session opener.
+Policy:
+- TOTP MFA is OPTIONAL for platform-staff accounts: if a staff account has a
+  confirmed enrollment in `PlatformStaffMFA`, login enforces TOTP verification;
+  otherwise password login succeeds directly and staff can optionally enable/disable
+  TOTP inside the Staff Console.
 - Enrollment is a two-step dance: POST mfa/setup returns the secret + otpauth
   URI; POST mfa/confirm verifies the first live code and flips confirmed_at.
-  Until confirmed, login stays blocked for that staff user (enroll-then-login
-  is the intended flow for account creation by System Admin).
-- Tenant accounts deliberately get NO MFA fields — the SEC-MFA amendment keeps
-  tenant MFA at Phase 2, so the login gate keys on is_platform_staff ONLY.
-- superuser is intentionally NOT gated: the System Admin path is the break-glass
-  account and the docs' "superuser untouched" line stays true. The support
-  surface itself rejects superusers, so gating them adds lockout risk with no
-  security win.
-
-Secrets are pyotp-NATIVE base32 (random_base32) so every pyotp call works
-without conversion; recovery codes are Phase 2 (SEC-MFA) — losing the device
-means a System Admin deletes the enrollment row (audited like every staff
-mutation).
-
-فارسی: MFA فقط برای حساب‌های پلتفرمی الزامی است؛ ورود پرسنلِ پلتفرم بدون ثبتِ
-تأییدشده بسته است و ثبت نام دو مرحله‌ای است تا کد اشتباه کاربر را قفل نکند.
 """
 
 from django.utils import timezone
@@ -81,3 +66,9 @@ def verify_login_code(user, code) -> bool:
     if row is None or row.confirmed_at is None:
         return False
     return _totp(row.secret).verify(str(code).strip(), valid_window=WINDOW)
+
+
+def disable(user) -> bool:
+    """Remove any TOTP enrollment for the user (opt-out of optional MFA)."""
+    deleted, _ = PlatformStaffMFA.objects.filter(user=user).delete()
+    return deleted > 0

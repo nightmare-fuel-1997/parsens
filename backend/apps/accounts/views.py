@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -105,6 +107,7 @@ def _user_profile_envelope(user, member: OrgMember | None, roles: list[str]) -> 
         "org_name": member.org.name if member else None,
         "is_platform_staff": bool(user.is_platform_staff),
         "staff_role": user.staff_role,
+        "mfa_enabled": mfa.is_confirmed(user) if user.is_platform_staff else False,
     }
 
 
@@ -143,20 +146,16 @@ class LoginView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.user
         mfa_code = request.data.get("mfa_code")
-        if user.is_platform_staff and not user.is_superuser and not mfa.verify_login_code(user, mfa_code):
-            enrolled = mfa.is_confirmed(user)
-            return Response(
-                {
-                    "error": "mfa_required",
-                    "detail": (
-                        "platform-staff accounts must verify a TOTP code"
-                        if enrolled
-                        else "no confirmed MFA enrollment — POST /auth/mfa/setup/"
-                    ),
-                    "enrolled": enrolled,
-                },
-                status=403,
-            )
+        if user.is_platform_staff and not user.is_superuser and mfa.is_confirmed(user):
+            if not mfa.verify_login_code(user, mfa_code):
+                return Response(
+                    {
+                        "error": "mfa_required",
+                        "detail": "platform-staff accounts with TOTP enabled must verify a TOTP code",
+                        "enrolled": True,
+                    },
+                    status=403,
+                )
         return _issue_login_response(
             user, serializer.member, serializer.roles, serializer.validated_data, request
         )
@@ -345,6 +344,7 @@ def switch_org(request):
 )
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([LoginRateThrottle])
 def mfa_setup(request):
     user = request.user if request.user.is_authenticated else None
     if user is None:
@@ -382,6 +382,7 @@ def mfa_setup(request):
 )
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([LoginRateThrottle])
 def mfa_confirm(request):
     user = request.user if request.user.is_authenticated else None
     if user is None:
@@ -406,6 +407,28 @@ def mfa_confirm(request):
     if not mfa.confirm(user, code):
         return Response({"error": "invalid or already-confirmed code"}, status=400)
     return Response({"confirmed": True})
+
+
+@extend_schema(
+    tags=[TAG_PLATFORM],
+    operation_id="disable_staff_mfa",
+    summary="Disable optional staff TOTP MFA for the authenticated staff account",
+    responses={
+        200: inline_serializer(
+            name="MfaDisableResponse",
+            fields={"disabled": serializers.BooleanField(), "mfa_enabled": serializers.BooleanField()},
+        ),
+        **error_responses(401, 403),
+    },
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def mfa_disable(request):
+    user = request.user
+    if not user.is_platform_staff or user.is_superuser:
+        return Response({"error": "caller lacks the support platform claim"}, status=403)
+    mfa.disable(user)
+    return Response({"disabled": True, "mfa_enabled": False})
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +687,7 @@ def member_scopes(request, member_id: int):
 
     entries = serializer.validated_data["scopes"]
     validated: list[tuple[str, int | None, int | None]] = []
+    seen: set[tuple[str, int | None, int | None]] = set()
     for item in entries:
         role = item.get("role") or member.role
         group_id = item.get("group_id")
@@ -672,21 +696,27 @@ def member_scopes(request, member_id: int):
             return Response({"error": f"group {group_id} not found in org"}, status=400)
         if slot_id is not None and not SensorSlot.objects.filter(org_id=org_id, pk=slot_id).exists():
             return Response({"error": f"slot {slot_id} not found in org"}, status=400)
-        validated.append((role, group_id, slot_id))
+        key = (role, group_id, slot_id)
+        if key in seen:
+            return Response({"error": "duplicate scope entry"}, status=400)
+        seen.add(key)
+        validated.append(key)
 
     with transaction.atomic():
         AccountRoleScope.objects.filter(org_id=org_id, user=member.user).delete()
         created_rows = []
         for role, group_id, slot_id in validated:
             try:
-                row = AccountRoleScope.objects.create(
-                    org_id=org_id,
-                    user=member.user,
-                    role=role,
-                    group_id=group_id,
-                    slot_id=slot_id,
-                )
+                with transaction.atomic():
+                    row = AccountRoleScope.objects.create(
+                        org_id=org_id,
+                        user=member.user,
+                        role=role,
+                        group_id=group_id,
+                        slot_id=slot_id,
+                    )
             except IntegrityError:
+                transaction.set_rollback(True)
                 return Response({"error": "duplicate scope entry"}, status=400)
             created_rows.append(row)
         AccountActivityLog.objects.create(
@@ -767,47 +797,63 @@ def platform_orgs(request):
     data = serializer.validated_data
 
     org_uuid = uuid4()
-    with transaction.atomic(), tenant_context(org_uuid):
-        org = Organization.objects.create(
-            org_id=org_uuid,
-            name=data["name"].strip(),
-            contact_email=normalize_email(data.get("contact_email")),
-            contact_phone=normalize_phone_number(data.get("contact_phone")),
-            is_active=True,
+    owner_username = (data.get("owner_username") or "").strip()
+    owner_email = normalize_email(data.get("owner_email"))
+    owner_phone = normalize_phone_number(data.get("owner_phone_number"))
+
+    owner = None
+    if owner_username or owner_email or owner_phone:
+        owner = (
+            (User.objects.filter(email=owner_email).first() if owner_email else None)
+            or (User.objects.filter(phone_number=owner_phone).first() if owner_phone else None)
+            or (User.objects.filter(username=owner_username).first() if owner_username else None)
         )
-        owner_username = (data.get("owner_username") or "").strip()
-        owner_email = normalize_email(data.get("owner_email"))
-        owner_phone = normalize_phone_number(data.get("owner_phone_number"))
-        if owner_username or owner_email or owner_phone:
-            owner = (
-                (User.objects.filter(email=owner_email).first() if owner_email else None)
-                or (User.objects.filter(phone_number=owner_phone).first() if owner_phone else None)
-                or (User.objects.filter(username=owner_username).first() if owner_username else None)
+        if owner is not None and owner.is_platform_staff:
+            PlatformAuditLog.objects.create(
+                actor=request.user,
+                action="PLATFORM_ORG_CREATE_REJECTED",
+                target_type="organization",
+                target_id=None,
+                ip_address=request.META.get("REMOTE_ADDR"),
+                details={
+                    "name": data["name"].strip(),
+                    "reason": "حساب کارکنان پلتفرم نمی‌تواند مالک سازمان مشتری باشد",
+                },
             )
-            if owner is None:
-                owner = User.objects.create(
-                    username=owner_username or owner_email or owner_phone,
-                    email=owner_email,
-                    phone_number=owner_phone,
-                )
-                if data.get("owner_password"):
-                    owner.set_password(data["owner_password"])
-                else:
-                    owner.set_unusable_password()
-                owner.save()
-            elif owner.is_platform_staff:
-                return Response({"error": "platform staff cannot be org owner"}, status=409)
+            return Response({"error": "platform staff cannot be org owner"}, status=409)
 
-            OrgMember.objects.create(org=org, user=owner, role="owner", is_active=True)
+    with transaction.atomic():
+        with tenant_context(org_uuid):
+            org = Organization.objects.create(
+                org_id=org_uuid,
+                name=data["name"].strip(),
+                contact_email=normalize_email(data.get("contact_email")),
+                contact_phone=normalize_phone_number(data.get("contact_phone")),
+                is_active=True,
+            )
+            if owner_username or owner_email or owner_phone:
+                if owner is None:
+                    owner = User.objects.create(
+                        username=owner_username or owner_email or owner_phone,
+                        email=owner_email,
+                        phone_number=owner_phone,
+                    )
+                    if data.get("owner_password"):
+                        owner.set_password(data["owner_password"])
+                    else:
+                        owner.set_unusable_password()
+                    owner.save()
 
-        PlatformAuditLog.objects.create(
-            actor=request.user,
-            action="PLATFORM_ORG_CREATED",
-            target_type="organization",
-            target_id=str(org.org_id),
-            ip_address=request.META.get("REMOTE_ADDR"),
-            details={"name": org.name},
-        )
+                OrgMember.objects.create(org=org, user=owner, role="owner", is_active=True)
+
+            PlatformAuditLog.objects.create(
+                actor=request.user,
+                action="PLATFORM_ORG_CREATED",
+                target_type="organization",
+                target_id=str(org.org_id),
+                ip_address=request.META.get("REMOTE_ADDR"),
+                details={"name": org.name},
+            )
     return Response(_org_out(org), status=201)
 
 
@@ -886,6 +932,54 @@ def platform_org_detail(request, org_id: UUID):
 
 @extend_schema(
     tags=[TAG_PLATFORM],
+    operation_id="list_support_sessions",
+    summary="List recent audited support sessions for the staff console",
+    responses={
+        200: serializers.ListField(child=serializers.DictField()),
+        **error_responses(401, 403),
+    },
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def support_sessions_list(request):
+    denied = staff_denied(request, PLATFORM_ORG_READ_ROLES)
+    if denied is not None:
+        return denied
+
+    now = timezone.now()
+    tehran_tz = ZoneInfo("Asia/Tehran")
+    rows = (
+        AccountActivityLog.objects.using(admin_alias())
+        .filter(action="SUPPORT_ORG_ENTER")
+        .select_related("actor", "org")
+        .order_by("-timestamp")[:50]
+    )
+    items = []
+    for row in rows:
+        details = row.details if isinstance(row.details, dict) else {}
+        ts = row.timestamp or now
+        elapsed_sec = max(0, int((now - ts).total_seconds()))
+        remaining_sec = max(0, int(SESSION_TTL_SEC - elapsed_sec))
+        items.append(
+            {
+                "id": str(row.id),
+                "org_id": str(row.org_id),
+                "org_name": row.org.name if row.org else "",
+                "staff_name": row.actor.username if row.actor else "کارشناس",
+                "staff_role": (row.actor.staff_role if row.actor else None) or "support",
+                "incident_id": str(details.get("incident_id") or "—"),
+                "reason": str(details.get("reason") or ""),
+                "mode": "read_only",
+                "started_clock": ts.astimezone(tehran_tz).strftime("%H:%M"),
+                "remaining_sec": remaining_sec,
+                "is_active": remaining_sec > 0,
+            }
+        )
+    return Response(items)
+
+
+@extend_schema(
+    tags=[TAG_PLATFORM],
     operation_id="open_support_session",
     summary="Open an audited 15-minute org-scoped support session (staff-not-superuser)",
     request=SupportSessionRequestSerializer,
@@ -895,7 +989,11 @@ def platform_org_detail(request, org_id: UUID):
 @permission_classes([IsAuthenticated])
 def support_session(request):
     user = request.user
-    if not user.is_platform_staff or user.is_superuser:
+    if (
+        not user.is_platform_staff
+        or user.is_superuser
+        or getattr(user, "staff_role", None) not in PLATFORM_ORG_READ_ROLES
+    ):
         return Response({"error": "caller lacks the support platform claim"}, status=403)
 
     incident = str(request.data.get("incident_id") or "").strip()
@@ -926,6 +1024,18 @@ def support_session(request):
             ip_address=request.META.get("REMOTE_ADDR"),
             details={"incident_id": incident, "reason": request.data.get("reason", "")},
         )
+        PlatformAuditLog.objects.create(
+            actor=user,
+            action="SUPPORT_SESSION_OPENED",
+            target_type="support_session",
+            target_id=str(org.org_id),
+            ip_address=request.META.get("REMOTE_ADDR"),
+            details={
+                "org_name": org.name,
+                "incident_id": incident,
+                "reason": request.data.get("reason", ""),
+            },
+        )
         return Response(
             {
                 "access_token": str(token),
@@ -938,7 +1048,11 @@ def support_session(request):
 
 def _support_op_context(request):
     user = request.user
-    if not user.is_platform_staff or user.is_superuser:
+    if (
+        not user.is_platform_staff
+        or user.is_superuser
+        or getattr(user, "staff_role", None) not in PLATFORM_ORG_READ_ROLES
+    ):
         return None, None, Response({"error": "no active support session for this org"}, status=403)
     claims = _claims(request)
     if not claims.get("support_session") or not claims.get("org_id"):

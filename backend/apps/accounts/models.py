@@ -96,12 +96,22 @@ class User(AbstractUser):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+        self.email = normalize_email(self.email)
+        self.phone_number = normalize_phone_number(self.phone_number)
+        if isinstance(self.staff_role, str):
+            self.staff_role = self.staff_role.strip().lower() or None
+
     def save(self, *args, **kwargs):
         update_fields = kwargs.get("update_fields")
         if update_fields is None or "email" in update_fields:
             self.email = normalize_email(self.email)
         if update_fields is None or "phone_number" in update_fields:
             self.phone_number = normalize_phone_number(self.phone_number)
+        if update_fields is None or "staff_role" in update_fields:
+            if isinstance(self.staff_role, str):
+                self.staff_role = self.staff_role.strip().lower() or None
         super().save(*args, **kwargs)
 
 

@@ -81,6 +81,7 @@ AUTH_USER_MODEL = "accounts.User"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "apps.monitoring.middleware.ErrorReportingMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -146,11 +147,14 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "apps.monitoring.error_reporting.drf_exception_handler",
+    "NUM_PROXIES": 1,
     "DEFAULT_THROTTLE_RATES": {
         "auth_strict": "3/min",
         "auth_login": "60/min",
         "otp_request": "5/min",
         "otp_verify": "10/min",
+        "client_errors": "20/min",
     },
 }
 
@@ -187,7 +191,7 @@ SPECTACULAR_SETTINGS = {
         {"name": "Org Management", "description": "Owner-exclusive member management, roles, and group/slot scopes."},
         {"name": "Groups & Sensor Slots", "description": "Sensor groups, logical monitoring slots, hardware history & swap, photos."},
         {"name": "Telemetry", "description": "Raw 1-minute readings, hourly aggregates, Live Auto-RoC, metric catalog, Jalali CSV/Excel export."},
-        {"name": "Provisioning & Commands", "description": "Factory DeviceUnits, installation requests/jobs, desired config, commands (DIAG/REBOOT/SET_ROC)."},
+        {"name": "Provisioning & Commands", "description": "Factory DeviceUnits, installation requests/jobs, desired config, commands (DIAG/REBOOT/REFRESH_CFG)."},
         {"name": "Alerts", "description": "Thresholds, profiles, alerts feed, ack, maintenance mutes, subscriptions, escalation, exports."},
         {"name": "Ops & Monitoring", "description": "Health, status, Prometheus metrics, audit logs, daily reconciliation, password change."},
         {"name": "Platform", "description": "Platform staff org provisioning, support sessions, factory device inventory & installer jobs."},
@@ -281,9 +285,39 @@ CHANNEL_LAYERS = {
             "hosts": [
                 {
                     "address": REDIS_URL + "/2",
-                    "socket_connect_timeout": 1,
+                    "socket_connect_timeout": 2,
+                    "socket_timeout": 15,
+                    "socket_keepalive": True,
+                    "health_check_interval": 30,
                 }
             ]
         },
     }
+}
+
+# Telegram agent-ready error reporting (opt-in via bot token + chat id)
+TELEGRAM_ERROR_REPORTING_ENABLED = os.environ.get("TELEGRAM_ERROR_REPORTING_ENABLED", "")
+TELEGRAM_ERROR_BOT_TOKEN = os.environ.get("TELEGRAM_ERROR_BOT_TOKEN", "")
+TELEGRAM_ERROR_CHAT_ID = os.environ.get("TELEGRAM_ERROR_CHAT_ID", "")
+TELEGRAM_ERROR_THREAD_ID = os.environ.get("TELEGRAM_ERROR_THREAD_ID", "")
+TELEGRAM_API_BASE_URL = os.environ.get("TELEGRAM_API_BASE_URL", "https://api.telegram.org")
+TELEGRAM_PROXY_URL = os.environ.get("TELEGRAM_PROXY_URL", "")
+TELEGRAM_ERROR_DEDUP_SEC = int(os.environ.get("TELEGRAM_ERROR_DEDUP_SEC", "60") or 60)
+TELEGRAM_ERROR_MAX_PER_MIN = int(os.environ.get("TELEGRAM_ERROR_MAX_PER_MIN", "20") or 20)
+TELEGRAM_ERROR_TIMEOUT_SEC = float(os.environ.get("TELEGRAM_ERROR_TIMEOUT_SEC", "5.0") or 5.0)
+PARSENSE_ENV = os.environ.get("PARSENSE_ENV", "")
+PARSENSE_SERVICE_NAME = os.environ.get("PARSENSE_SERVICE_NAME", "")
+PARSENSE_RELEASE = os.environ.get("PARSENSE_RELEASE", "") or os.environ.get("PARSENSE_TAG", "")
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "console": {"class": "logging.StreamHandler"},
+        "telegram_errors": {
+            "class": "apps.monitoring.error_reporting.TelegramErrorLogHandler",
+            "level": "ERROR",
+        },
+    },
+    "root": {"handlers": ["console", "telegram_errors"], "level": "INFO"},
 }

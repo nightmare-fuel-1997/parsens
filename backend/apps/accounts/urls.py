@@ -9,6 +9,7 @@ from apps.accounts.views import (
     list_user_orgs,
     member_scopes,
     mfa_confirm,
+    mfa_disable,
     mfa_setup,
     org_members,
     otp_request_view,
@@ -17,6 +18,7 @@ from apps.accounts.views import (
     platform_orgs,
     support_alert_force_resolve,
     support_session,
+    support_sessions_list,
     support_slot_provisioning,
     support_task_dispatch,
     switch_org,
@@ -33,9 +35,10 @@ urlpatterns = [
     path("auth/token/refresh/", RefreshView.as_view(), name="auth-refresh"),
     path("auth/orgs/", list_user_orgs, name="auth-orgs"),
     path("auth/switch-org/", switch_org, name="auth-switch-org"),
-    # Staff MFA enrollment
+    # Staff MFA enrollment (optional)
     path("auth/mfa/setup/", mfa_setup, name="mfa-setup"),
     path("auth/mfa/confirm/", mfa_confirm, name="mfa-confirm"),
+    path("auth/mfa/disable/", mfa_disable, name="mfa-disable"),
     # Organization member & scope management (owner-exclusive writes)
     path("org/members/", org_members, name="org-members"),
     path("org/members/<int:member_id>/", update_member_role, name="org-member-role"),
@@ -49,6 +52,7 @@ urlpatterns = [
     path("platform/orgs/", platform_orgs, name="platform-orgs"),
     path("platform/orgs/<uuid:org_id>/", platform_org_detail, name="platform-org-detail"),
     # Audited Platform Support Session & Ops
+    path("platform/support/sessions/", support_sessions_list, name="support-sessions-list"),
     path("platform/support/session/", support_session, name="support-session"),
     path(
         "platform/support/slots/<int:slot_id>/provisioning/",

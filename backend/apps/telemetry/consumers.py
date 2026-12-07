@@ -28,7 +28,12 @@ def get_redis_client():
     global _redis_client
     if _redis_client is None:
         url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-        _redis_client = redis.Redis.from_url(url, decode_responses=True)
+        _redis_client = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=5,
+        )
     return _redis_client
 
 
@@ -164,13 +169,12 @@ def drain_realtime_stream(*, redis_client=None, batch_size: int | None = None, c
     except (AttributeError, NotImplementedError):
         pass
 
-    # 2. Drain unread entries
+    # 2. Drain unread entries (non-blocking: Celery beat kicks every 2s)
     resp = r.xreadgroup(
         REALTIME_GROUP,
         consumer,
         {REALTIME_STREAM: ">"},
         count=limit,
-        block=0,
     )
     entries: list[tuple[str, dict]] = []
     for _stream_name, stream_entries in resp or []:

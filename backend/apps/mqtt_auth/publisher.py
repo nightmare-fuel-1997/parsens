@@ -65,6 +65,7 @@ def estimate_wire_bytes(topic: str, payload_bytes: bytes, qos: int = QOS_AT_LEAS
 
 
 def _config() -> dict:
+    base_client_id = os.environ.get("PUBLISHER_CLIENT_ID", "parsense-backend").strip() or "parsense-backend"
     return {
         "host": os.environ.get("MQTT_HOST", "").strip(),
         "port": int(os.environ.get("MQTT_PORT", "1883")),
@@ -73,7 +74,7 @@ def _config() -> dict:
         "tls_insecure": os.environ.get("MQTT_TLS_INSECURE", "").strip().lower() in {"1", "true", "yes"},
         "username": os.environ.get("PUBLISHER_USERNAME", "").strip() or None,
         "password": os.environ.get("PUBLISHER_PASSWORD", ""),
-        "client_id": os.environ.get("PUBLISHER_CLIENT_ID", "parsense-backend"),
+        "client_id": f"{base_client_id}-{os.getpid()}",
     }
 
 

@@ -59,3 +59,18 @@ class OtpVerifyThrottle(SimpleRateThrottle):
         identifier = _extract_login_identifier(request)
         ident = f"otp_ver:{identifier}" if identifier else self.get_ident(request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class ClientErrorRateThrottle(SimpleRateThrottle):
+    """20/min throttle per authenticated user or client IP for frontend error reports."""
+
+    scope = "client_errors"
+
+    def get_cache_key(self, request, view):
+        claims = getattr(request, "jwt_claims", None)
+        user_id = claims.get("user_id") if isinstance(claims, dict) else None
+        if user_id:
+            ident = f"user:{user_id}"
+        else:
+            ident = self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}

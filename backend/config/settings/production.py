@@ -1,8 +1,25 @@
 """Production settings for Parsense v1.0 — fail loud at boot."""
 
+import json
+import logging
 import os
 
 from .base import *  # noqa: F401,F403
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Render structured single-line JSON logs safe for Promtail/Loki ingestion."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        doc = {
+            "ts": self.formatTime(record, self.datefmt),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        if record.exc_info:
+            doc["exc"] = self.formatException(record.exc_info)
+        return json.dumps(doc, ensure_ascii=False)
 
 DEBUG = False
 
@@ -17,26 +34,33 @@ if not ALLOWED_HOSTS:
 if not os.environ.get("DATABASE_URL"):
     raise RuntimeError("DATABASE_URL must be set in production")
 
-SECURE_SSL_REDIRECT = True
-SECURE_HSTS_SECONDS = 63072000
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
+_allow_http = os.environ.get("DJANGO_ALLOW_HTTP_COOKIES", "False").lower() in ("1", "true", "yes")
+SECURE_SSL_REDIRECT = not _allow_http
+SECURE_HSTS_SECONDS = 0 if _allow_http else 63072000
+SESSION_COOKIE_SECURE = not _allow_http
+CSRF_COOKIE_SECURE = not _allow_http
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_REDIRECT_EXEMPT = ["api/v1/metrics/", "api/v1/health/"]
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
         "json": {
-            "format": (
-                '{"ts":"%(asctime)s","level":"%(levelname)s",'
-                '"logger":"%(name)s","msg":"%(message)s"}'
-            ),
+            "()": JsonLogFormatter,
         },
     },
     "handlers": {
         "console": {"class": "logging.StreamHandler", "formatter": "json"},
+        "telegram_errors": {
+            "class": "apps.monitoring.error_reporting.TelegramErrorLogHandler",
+            "level": "ERROR",
+        },
     },
-    "root": {"handlers": ["console"], "level": "INFO"},
+    "root": {"handlers": ["console", "telegram_errors"], "level": "INFO"},
 }
