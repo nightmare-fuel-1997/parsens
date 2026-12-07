@@ -497,10 +497,11 @@ def process_live_message(
             metrics=metrics,
             ts=effective_ts,
             is_live_frame=True,
+            supported_metrics=binding.get("supported_metrics"),
             redis_client=redis_client,
         )
     except Exception:
-        logger.debug("live velocity evaluation failed", exc_info=True)
+        logger.exception("live velocity evaluation failed")
 
     if st == "ENDED":
         try:
@@ -515,6 +516,6 @@ def process_live_message(
                 redis_client=redis_client,
             )
         except Exception:
-            logger.debug("live lockout evaluation failed", exc_info=True)
+            logger.exception("live lockout evaluation failed")
 
     return "OK"

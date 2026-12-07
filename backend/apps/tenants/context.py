@@ -24,20 +24,40 @@ Outside such a block the app role sees ZERO rows by design (fail-closed).
 from contextlib import contextmanager
 from uuid import UUID
 
-from django.db import connection
+from django.db import connection, transaction
+
+
+@contextmanager
+def _scoped_guc(setting_name: str, value: str):
+    """Set a transaction-local Postgres GUC, opening atomic() if in autocommit mode."""
+    if connection.vendor == "sqlite":
+        yield
+        return
+    if connection.get_autocommit():
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config(%s, %s, true)", [setting_name, value])
+            yield
+        return
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting(%s, true)", [setting_name])
+        row = cursor.fetchone()
+        prev = row[0] if row else None
+        cursor.execute("SELECT set_config(%s, %s, true)", [setting_name, value])
+    try:
+        yield
+    finally:
+        if not connection.needs_rollback:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config(%s, %s, true)", [setting_name, prev or ""])
 
 
 @contextmanager
 def tenant_context(org_id: UUID | str):
     """Set app.current_org_id for the remainder of the CURRENT transaction."""
-    if connection.vendor == "sqlite":
-        # Same pragmatism as TenantOrgMiddleware: sqlite (laptop quick loop)
-        # has no set_config and no RLS to feed — the GUC would be dead weight.
+    with _scoped_guc("app.current_org_id", str(org_id)):
         yield
-        return
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT set_config('app.current_org_id', %s, true)", [str(org_id)])
-    yield
 
 
 @contextmanager
@@ -51,12 +71,8 @@ def user_context(user_id):
     rules as tenant_context: parameterized, tx-scoped, dies with COMMIT —
     never session scope, never f-stringed.
     """
-    if connection.vendor == "sqlite":
+    with _scoped_guc("app.current_user_id", str(user_id)):
         yield
-        return
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT set_config('app.current_user_id', %s, true)", [str(user_id)])
-    yield
 
 
 def admin_alias() -> str:
