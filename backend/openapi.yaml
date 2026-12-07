@@ -494,6 +494,15 @@ paths:
       security: []
       responses:
         "200": { description: Prometheus exposition format }
+  /api/v1/client-errors/:
+    post:
+      tags: [Ops & Monitoring]
+      operationId: report_client_error
+      security: []
+      responses:
+        "202": { description: Client error accepted for alerting }
+        "400": { description: Invalid client error payload }
+        "429": { description: Client error reporting rate limit exceeded }
   /api/v1/platform/orgs/:
     get:
       tags: [Platform]

@@ -37,6 +37,7 @@ def run_escalation_sweep(*, now=None, redis_client=None) -> dict:
     candidates = list(
         AlertInstance.objects.using(alias)
         .filter(status__in=["ACTIVE_TIER_1", "ACTIVE_TIER_2", "ACKNOWLEDGED"])
+        .exclude(alert_type="LIVE_LOCKOUT")
         .order_by("triggered_at")[:500]
     )
 

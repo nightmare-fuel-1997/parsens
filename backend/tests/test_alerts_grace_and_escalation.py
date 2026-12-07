@@ -149,3 +149,74 @@ def test_threshold_breach_hysteresis_ack_escalation_and_los_watchdog(api_client,
     assert los["offline_fired"] == 1
     assert AlertInstance.objects.filter(org=org, slot=slot, alert_type="DEVICE_OFFLINE").exclude(status="RESOLVED").exists()
     _ = (SlotThreshold, NotificationDispatcher)
+
+
+@pytest.mark.django_db
+def test_live_lockout_warning_after_two_consecutive_max_s_and_no_escalation(org_factory, user_factory, redis_mock):
+    from apps.alerts.services.live_lockout import handle_live_session_ended
+
+    org = org_factory("Lockout Warn Org")
+    _owner = user_factory(org=org, role="owner", username="lockout_owner")
+    slot = SensorSlot.objects.create(org=org, name="Cold Room B")
+
+    dispatched = []
+    register_adapter(lambda payload: dispatched.append(payload))
+
+    # 1. First max_s lockout -> streak=1, does not fire yet
+    r1 = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s1", trig="temp", redis_client=redis_mock
+    )
+    assert r1["action"] == "counted" and r1["streak"] == 1 and r1["fired"] is False
+    assert AlertInstance.objects.filter(org=org, slot=slot, alert_type="LIVE_LOCKOUT").count() == 0
+
+    # 2. Duplicate QoS=1 redelivery of same sid -> ignored, does not double-count
+    r_dup = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s1", trig="temp", redis_client=redis_mock
+    )
+    assert r_dup["action"] == "duplicate" and r_dup["fired"] is False
+
+    # 3. Normal settled session resets streak to 0
+    r_reset = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="settled", sid="s2", trig="temp", redis_client=redis_mock
+    )
+    assert r_reset["action"] == "reset" and r_reset["streak"] == 0
+
+    # 4. Two consecutive max_s lockouts -> fires WARNING LIVE_LOCKOUT + audit + 1 notification
+    r3 = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s3", trig="temp", redis_client=redis_mock
+    )
+    assert r3["action"] == "counted" and r3["streak"] == 1
+    r4 = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s4", trig="temp", redis_client=redis_mock
+    )
+    assert r4["action"] == "fired" and r4["streak"] == 2 and r4["fired"] is True
+
+    alert = AlertInstance.objects.get(org=org, slot=slot, alert_type="LIVE_LOCKOUT")
+    assert alert.severity == "WARNING"
+    assert alert.status == "ACTIVE_TIER_1"
+    assert len(dispatched) == 1
+    assert AccountActivityLog.objects.filter(org=org, slot=slot, action="LIVE_LOCKOUT_WARNING").exists()
+
+    # 5. Escalation sweep 60 minutes later MUST NOT escalate LIVE_LOCKOUT to Tier 2 or Tier 3
+    AlertInstance.objects.filter(pk=alert.pk).update(triggered_at=timezone.now() - timedelta(minutes=60))
+    esc = run_escalation_sweep(now=timezone.now(), redis_client=redis_mock)
+    assert esc["escalated_tier2"] == 0 and esc["escalated_tier3"] == 0
+    alert.refresh_from_db()
+    assert alert.status == "ACTIVE_TIER_1"
+
+    # 6. Normal settled session auto-resolves the open LIVE_LOCKOUT alert
+    r5 = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="settled", sid="s5", trig="temp", redis_client=redis_mock
+    )
+    assert r5["resolved"] == 1
+    alert.refresh_from_db()
+    assert alert.status == "RESOLVED"
+
+    # 7. Two more consecutive max_s within 1h notify cooldown -> suppressed by cooldown
+    handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s6", trig="temp", redis_client=redis_mock
+    )
+    r7 = handle_live_session_ended(
+        org_id=str(org.org_id), slot_id=slot.id, reason="max_s", sid="s7", trig="temp", redis_client=redis_mock
+    )
+    assert r7["action"] == "cooldown" and r7["fired"] is False

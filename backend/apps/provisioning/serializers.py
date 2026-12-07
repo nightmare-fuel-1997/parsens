@@ -69,7 +69,7 @@ class InstallerSubmitRequestSerializer(serializers.Serializer):
 
 
 class DeviceCommandIssueSerializer(serializers.Serializer):
-    action = serializers.ChoiceField(choices=["DIAG", "REBOOT", "REFRESH_CFG", "SET_ROC"])
+    action = serializers.ChoiceField(choices=["DIAG", "REBOOT", "REFRESH_CFG"])
     params = serializers.DictField(required=False, default=dict)
     ttl_sec = serializers.IntegerField(min_value=30, max_value=3600, required=False)
 

@@ -359,7 +359,7 @@ def installer_job_submit(request, job_id: int):
 
 
 # ---------------------------------------------------------------------------
-# Slot Commands (DIAG, REBOOT, REFRESH_CFG, SET_ROC), Desired Config & Suspend/Resume
+# Slot Commands (DIAG, REBOOT, REFRESH_CFG), Desired Config & Suspend/Resume
 # ---------------------------------------------------------------------------
 
 

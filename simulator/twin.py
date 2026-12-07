@@ -145,12 +145,6 @@ class SensorPackTwin:
                     "sens_ok": len(self.fault_metrics) == 0,
                 },
             }
-        elif act == "SET_ROC":
-            if isinstance(params.get("roc"), dict):
-                self.roc = params["roc"]
-            if params.get("cv"):
-                self.applied_cv = max(self.applied_cv, int(params["cv"]))
-            res_doc = {"v": 1, "uid": self.unit_id, "cid": cid, "st": "SUCCESS", "res": {"cv": self.applied_cv}}
         elif act == "REBOOT":
             self.reboots += 1
             self.uptime_sec = 0
@@ -210,6 +204,7 @@ class SensorPackTwin:
         temp: float = 28.5,
         humidity: float = 55.0,
         pressure: float | None = None,
+        reason: str | None = None,
         now_ts: int | None = None,
     ) -> tuple[str, bytes]:
         """Emit Auto-RoC live burst frame (`STARTED`, `ACTIVE`, `SETTLING`, `ENDED`)."""
@@ -237,6 +232,8 @@ class SensorPackTwin:
             "m": metrics,
         }
         if state == "ENDED":
+            if reason:
+                doc["r"] = str(reason)
             self.live_state = "IDLE"
             self.live_session_id = None
         topic = f"{self.org_id}/p/{self.unit_id}/live"

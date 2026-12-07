@@ -68,3 +68,15 @@ def alert_paused_key(alert_id: str) -> str:
 
 def los_suppress_key() -> str:
     return "los:redis_restart_suppress"
+
+
+def live_lockout_streak_key(slot_id: int | str) -> str:
+    return f"live:lockout_streak:{slot_id}"
+
+
+def live_lockout_last_sid_key(slot_id: int | str) -> str:
+    return f"live:lockout_sid:{slot_id}"
+
+
+def live_lockout_notify_cooldown_key(slot_id: int | str) -> str:
+    return f"live:lockout_notified:{slot_id}"
