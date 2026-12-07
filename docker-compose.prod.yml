@@ -173,6 +173,7 @@ services:
     command: python -m parsense.subscriber
     environment:
       SUBSCRIBER_CLIENT_ID: "subscriber-01"
+      SUBSCRIBER_METRICS_PORT: "9091"
       MQTT_HOST: "emqx"
       MQTT_PORT: "8883"
       MQTT_USERNAME: "${SUBSCRIBER_USERNAME}"
@@ -218,6 +219,7 @@ services:
     command: python -m parsense.subscriber
     environment:
       SUBSCRIBER_CLIENT_ID: "subscriber-02"
+      SUBSCRIBER_METRICS_PORT: "9091"
       MQTT_HOST: "emqx"
       MQTT_PORT: "8883"
       MQTT_USERNAME: "${SUBSCRIBER_USERNAME_2}"

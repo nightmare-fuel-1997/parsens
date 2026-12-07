@@ -6,11 +6,13 @@ import json
 import logging
 import os
 import socket
+import time
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 import redis
 from django.db import IntegrityError, transaction
 
+from apps.monitoring.metrics import bump_ingested, observe_ingestion_latency
 from apps.telemetry.models import SensorTelemetry
 from parsense.subscriber.dlq import write_dlq
 from parsense.subscriber.pipeline import REALTIME_STREAM
@@ -72,6 +74,7 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
     if not entries:
         return {"inserted": 0, "acked": 0, "dlq": 0}
 
+    batch_t0 = time.monotonic()
     r = redis_client or get_redis_client()
     now = datetime.now(tz=dt_timezone.utc)
     rows: list[SensorTelemetry] = []
@@ -155,6 +158,14 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
                     dlq_count += 1
 
         if saved_eval_items:
+            counts_by_slot: dict[tuple[str, int], int] = {}
+            for item in saved_eval_items:
+                k = (item["org_id"], item["slot_id"])
+                counts_by_slot[k] = counts_by_slot.get(k, 0) + 1
+            for (item_org_id, item_slot_id), cnt in counts_by_slot.items():
+                bump_ingested(item_org_id, item_slot_id, cnt, client=r)
+            observe_ingestion_latency(max(0.0, time.monotonic() - batch_t0), client=r)
+
             # Evaluate alerts post-persist (each item wrapped so one alert issue doesn't drop XACK)
             try:
                 from apps.alerts.services.evaluation import evaluate_telemetry_batch

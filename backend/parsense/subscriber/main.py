@@ -15,8 +15,20 @@ import time
 
 import django
 import redis
+from prometheus_client import Counter, Gauge, start_http_server
 
 logger = logging.getLogger("parsense.subscriber")
+
+SUBSCRIBER_UP = Gauge(
+    "subscriber_up",
+    "Whether MQTT subscriber daemon is connected to broker (1=up, 0=down)",
+    ["client_id"],
+)
+SUBSCRIBER_MESSAGES = Counter(
+    "subscriber_messages_total",
+    "Total inbound MQTT messages handled by subscriber",
+    ["client_id", "outcome"],
+)
 
 _RUNNING = True
 _redis_client = None
@@ -109,6 +121,15 @@ def run():
     password = os.environ.get("SUBSCRIBER_PASSWORD") or os.environ.get("MQTT_PASSWORD") or ""
     client_id = os.environ.get("SUBSCRIBER_CLIENT_ID", "subscriber-01")
     use_tls = os.environ.get("MQTT_TLS", "").strip().lower() in {"1", "true", "yes"}
+    metrics_port = int(os.environ.get("SUBSCRIBER_METRICS_PORT", "9091"))
+
+    SUBSCRIBER_UP.labels(client_id=client_id).set(0)
+    if metrics_port > 0:
+        try:
+            start_http_server(metrics_port)
+            logger.info("Subscriber Prometheus metrics listening on :%s", metrics_port)
+        except OSError:
+            logger.warning("Failed to bind subscriber Prometheus metrics port %s", metrics_port, exc_info=True)
 
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -130,17 +151,25 @@ def run():
 
     def _on_connect(c, userdata, flags, reason_code, properties):
         if reason_code == 0:
+            SUBSCRIBER_UP.labels(client_id=client_id).set(1)
             logger.info("Connected to MQTT broker %s:%s", host, port)
             c.subscribe(list(SUBSCRIPTIONS))
         else:
+            SUBSCRIBER_UP.labels(client_id=client_id).set(0)
             logger.error("MQTT connect refused: reason=%s", reason_code)
+
+    def _on_disconnect(c, userdata, disconnect_flags, reason_code, properties):
+        SUBSCRIBER_UP.labels(client_id=client_id).set(0)
+        logger.warning("Disconnected from MQTT broker: reason=%s", reason_code)
 
     def _on_message(c, userdata, msg):
         try:
-            handle_message(msg)
+            outcome = handle_message(msg)
+            SUBSCRIBER_MESSAGES.labels(client_id=client_id, outcome=outcome).inc()
             if msg.qos > 0:
                 c.ack(msg.mid, msg.qos)
         except Exception as exc:
+            SUBSCRIBER_MESSAGES.labels(client_id=client_id, outcome="ERROR").inc()
             try:
                 from apps.monitoring.error_reporting import report_exception, sanitize_text
 
@@ -165,6 +194,7 @@ def run():
             logger.exception("Unhandled error handling topic=%s — leaving unacked for redelivery", msg.topic)
 
     client.on_connect = _on_connect
+    client.on_disconnect = _on_disconnect
     client.on_message = _on_message
 
     def _stop(signum, frame):
@@ -184,6 +214,7 @@ def run():
                 else:
                     time.sleep(0.5)
         finally:
+            SUBSCRIBER_UP.labels(client_id=client_id).set(0)
             try:
                 client.disconnect()
             except Exception:
