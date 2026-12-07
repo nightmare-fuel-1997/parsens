@@ -21,6 +21,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.accounts import mfa, otp
 from apps.accounts.models import (
+    ORG_ROLE_RANK,
     ORG_ROLES,
     AccountRoleScope,
     OrgMember,
@@ -566,6 +567,7 @@ def update_member_role(request, member_id: int):
         return Response({"error": f"role must be one of {ORG_ROLES}"}, status=400)
 
     with transaction.atomic():
+        Organization.objects.select_for_update().filter(org_id=org_id).first()
         member = (
             OrgMember.objects.select_for_update()
             .select_related("user")
@@ -575,14 +577,24 @@ def update_member_role(request, member_id: int):
         if member is None:
             return Response({"error": "member not found"}, status=404)
         if member.role == "owner" and role != "owner":
-            other_active_owners = OrgMember.objects.filter(
-                org_id=org_id, role="owner", is_active=True
-            ).exclude(pk=member.pk).exists()
-            if not other_active_owners:
+            active_owner_ids = list(
+                OrgMember.objects.select_for_update()
+                .filter(org_id=org_id, role="owner", is_active=True)
+                .order_by("id")
+                .values_list("pk", flat=True)
+            )
+            if not any(pk != member.pk for pk in active_owner_ids):
                 return Response({"error": "cannot demote the last active org owner"}, status=409)
         old_role = member.role
         member.role = role
         member.save(update_fields=["role"])
+        new_rank = ORG_ROLE_RANK.get(role, 1)
+        if new_rank < ORG_ROLE_RANK.get(old_role, 1):
+            higher_roles = [r for r, rk in ORG_ROLE_RANK.items() if rk > new_rank]
+            if higher_roles:
+                AccountRoleScope.objects.filter(
+                    org_id=org_id, user=member.user, role__in=higher_roles
+                ).update(role=role)
         AccountActivityLog.objects.create(
             actor=request.user,
             org_id=org_id,
@@ -608,14 +620,18 @@ def deactivate_member(request, member_id: int):
         return denied
     org_id = _claims(request).get("org_id")
     with transaction.atomic():
+        Organization.objects.select_for_update().filter(org_id=org_id).first()
         member = OrgMember.objects.select_for_update().filter(id=member_id, org_id=org_id).first()
         if member is None:
             return Response({"error": "member not found"}, status=404)
         if member.role == "owner" and member.is_active:
-            other_active_owners = OrgMember.objects.filter(
-                org_id=org_id, role="owner", is_active=True
-            ).exclude(pk=member.pk).exists()
-            if not other_active_owners:
+            active_owner_ids = list(
+                OrgMember.objects.select_for_update()
+                .filter(org_id=org_id, role="owner", is_active=True)
+                .order_by("id")
+                .values_list("pk", flat=True)
+            )
+            if not any(pk != member.pk for pk in active_owner_ids):
                 return Response({"error": "cannot deactivate the last active org owner"}, status=409)
         member.is_active = False
         member.save(update_fields=["is_active"])
@@ -690,6 +706,8 @@ def member_scopes(request, member_id: int):
     seen: set[tuple[str, int | None, int | None]] = set()
     for item in entries:
         role = item.get("role") or member.role
+        if ORG_ROLE_RANK.get(role, 1) > ORG_ROLE_RANK.get(member.role, 1):
+            return Response({"error": "scope role cannot exceed member base role"}, status=400)
         group_id = item.get("group_id")
         slot_id = item.get("slot_id")
         if group_id is not None and not SensorGroup.objects.filter(org_id=org_id, pk=group_id).exists():

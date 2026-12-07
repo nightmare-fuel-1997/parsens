@@ -10,6 +10,7 @@ from django.db.models import F, Q, Value
 from django.db.models.functions import Coalesce, Now
 
 ORG_ROLES = ("owner", "operator", "viewer")
+ORG_ROLE_RANK = {"viewer": 1, "operator": 2, "owner": 3}
 STAFF_ROLES = ("admin", "support", "hardware", "installer")
 
 _PHONE_CLEAN_RE = re.compile(r"[\s\-\(\)]+")

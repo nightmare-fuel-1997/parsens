@@ -12,6 +12,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.accounts.models import (
+    ORG_ROLE_RANK,
     ORG_ROLES,
     AccountRoleScope,
     OrgMember,
@@ -64,21 +65,38 @@ def resolve_active_membership(user, org_id=None):
             member = qs.filter(org_id=target_uuid).first()
             if member is None:
                 raise AuthenticationFailed("no active membership for target org")
-        else:
-            member = qs.order_by("joined_at", "id").first()
-            if member is None:
-                raise AuthenticationFailed("no active org membership")
-
-        with tenant_context(member.org_id):
-            org_obj = member.org
-            if org_obj.is_active is False:
-                raise AuthenticationFailed("organization is inactive")
-            extra_roles = set(
-                AccountRoleScope.objects.filter(user=user, org=org_obj).values_list(
-                    "role", flat=True
+            with tenant_context(member.org_id):
+                org_obj = member.org
+                if org_obj.is_active is False:
+                    raise AuthenticationFailed("organization is inactive")
+                extra_roles = set(
+                    AccountRoleScope.objects.filter(user=user, org=org_obj).values_list(
+                        "role", flat=True
+                    )
                 )
-            )
-    return member, sorted({member.role} | extra_roles)
+        else:
+            candidates = list(qs.order_by("joined_at", "id"))
+            if not candidates:
+                raise AuthenticationFailed("no active org membership")
+            member = None
+            extra_roles = set()
+            for cand in candidates:
+                with tenant_context(cand.org_id):
+                    cand_org = cand.org
+                    if cand_org.is_active is False:
+                        continue
+                    member = cand
+                    extra_roles = set(
+                        AccountRoleScope.objects.filter(user=user, org=cand_org).values_list(
+                            "role", flat=True
+                        )
+                    )
+                    break
+            if member is None:
+                raise AuthenticationFailed("organization is inactive")
+    max_rank = ORG_ROLE_RANK.get(member.role, 1)
+    clamped_extra = {r for r in extra_roles if ORG_ROLE_RANK.get(r, 0) <= max_rank}
+    return member, sorted({member.role} | clamped_extra)
 
 
 def list_active_memberships(user) -> list[dict]:
@@ -100,12 +118,14 @@ def list_active_memberships(user) -> list[dict]:
                         "role", flat=True
                     )
                 )
+                max_rank = ORG_ROLE_RANK.get(member.role, 1)
+                clamped_extra = {r for r in extra_roles if ORG_ROLE_RANK.get(r, 0) <= max_rank}
                 result.append(
                     {
                         "org_id": str(org_obj.org_id),
                         "org_name": org_obj.name,
                         "base_role": member.role,
-                        "roles": sorted({member.role} | extra_roles),
+                        "roles": sorted({member.role} | clamped_extra),
                         "joined_at": member.joined_at.isoformat() if member.joined_at else None,
                     }
                 )
