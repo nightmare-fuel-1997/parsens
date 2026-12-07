@@ -41,16 +41,21 @@ def handle_live_session_ended(
     streak_ttl = max(600, config_int("live_lockout_streak_ttl_sec", 14400))
 
     clean_sid = str(sid or "").strip()
-    if clean_sid:
-        sid_key = live_lockout_last_sid_key(slot_id)
-        if r.get(sid_key) == clean_sid:
-            return {"action": "duplicate", "streak": None, "fired": False}
-        r.set(sid_key, clean_sid, ex=streak_ttl)
+    sid_key = live_lockout_last_sid_key(slot_id) if clean_sid else None
+    if sid_key and r.get(sid_key) == clean_sid:
+        return {"action": "duplicate", "streak": None, "fired": False}
+
+    def _mark_sid() -> None:
+        if sid_key:
+            r.set(sid_key, clean_sid, ex=streak_ttl)
 
     norm_reason = str(reason or "").strip().lower()
     skey = live_lockout_streak_key(slot_id)
 
     if norm_reason != "max_s":
+        if norm_reason in {"disconnect", "error", "fault", "offline"}:
+            _mark_sid()
+            return {"action": "ignored", "streak": None, "fired": False, "resolved": 0}
         r.delete(skey)
         resolved = resolve_active_alerts(
             org_id=org_id,
@@ -58,11 +63,13 @@ def handle_live_session_ended(
             alert_type="LIVE_LOCKOUT",
             reason="live_settled",
         )
+        _mark_sid()
         return {"action": "reset", "streak": 0, "fired": False, "resolved": resolved}
 
     streak = int(r.incr(skey))
     r.expire(skey, streak_ttl)
     if streak < threshold:
+        _mark_sid()
         return {"action": "counted", "streak": streak, "fired": False}
 
     with tenant_context(org_id):
@@ -74,10 +81,12 @@ def handle_live_session_ended(
         slot_name = slot["name"] if slot else f"#{slot_id}"
         group_id = slot["group_id"] if slot else None
         if is_slot_muted(org_id, slot_id, group_id=group_id):
+            _mark_sid()
             return {"action": "muted", "streak": streak, "fired": False}
 
     ckey = live_lockout_notify_cooldown_key(slot_id)
     if r.get(ckey):
+        _mark_sid()
         return {"action": "cooldown", "streak": streak, "fired": False}
 
     metric_fa = _METRIC_FA.get(str(trig or "").strip().lower())
@@ -111,6 +120,7 @@ def handle_live_session_ended(
                     "alert_id": str(alert.alert_id),
                 },
             )
+    _mark_sid()
     return {
         "action": "fired" if created else "already_active",
         "streak": streak,

@@ -52,6 +52,7 @@ class NotificationDispatcher:
             "message": message,
         }
 
+        ws_sent = False
         try:
             channel_layer = get_channel_layer()
             if channel_layer is not None:
@@ -59,8 +60,9 @@ class NotificationDispatcher:
                     f"alerts_{org_id}",
                     {"type": "alert.event", "payload": ws_payload},
                 )
+                ws_sent = True
         except Exception:
-            logger.debug("WS alert broadcast failed", exc_info=True)
+            logger.warning("WS alert broadcast failed", exc_info=True)
 
         task_payload = {
             **ws_payload,
@@ -80,6 +82,6 @@ class NotificationDispatcher:
             dispatch_notification.delay(task_payload)
             queued = True
         except Exception:
-            logger.debug("Celery dispatch_notification skipped/unavailable", exc_info=True)
+            logger.warning("Celery dispatch_notification unavailable", exc_info=True)
 
-        return {"ws_sent": True, "queued": queued, "recipient_count": len(recipients or [])}
+        return {"ws_sent": ws_sent, "queued": queued, "recipient_count": len(recipients or [])}

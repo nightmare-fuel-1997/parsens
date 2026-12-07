@@ -24,6 +24,36 @@ from apps.devices.models import SensorSlot
 from apps.tenants.context import admin_alias, tenant_context
 
 logger = logging.getLogger(__name__)
+_ESCALATION_BATCH_SIZE = 500
+
+
+def _iter_escalation_candidates(alias: str):
+    """Yield unresolved non-lockout alerts in deterministic batches without [:500] starvation."""
+    last_triggered = None
+    last_id = None
+    while True:
+        qs = (
+            AlertInstance.objects.using(alias)
+            .filter(status__in=["ACTIVE_TIER_1", "ACTIVE_TIER_2", "ACKNOWLEDGED"])
+            .exclude(alert_type="LIVE_LOCKOUT")
+            .order_by("triggered_at", "alert_id")
+        )
+        if last_triggered is not None and last_id is not None:
+            from django.db.models import Q
+
+            qs = qs.filter(
+                Q(triggered_at__gt=last_triggered)
+                | (Q(triggered_at=last_triggered) & Q(alert_id__gt=last_id))
+            )
+        batch = list(qs[:_ESCALATION_BATCH_SIZE])
+        if not batch:
+            break
+        for row in batch:
+            yield row
+        if len(batch) < _ESCALATION_BATCH_SIZE:
+            break
+        last_triggered = batch[-1].triggered_at
+        last_id = batch[-1].alert_id
 
 
 def run_escalation_sweep(*, now=None, redis_client=None) -> dict:
@@ -34,77 +64,95 @@ def run_escalation_sweep(*, now=None, redis_client=None) -> dict:
     tier3_cutoff = cur_dt - timedelta(minutes=config_int("escalation_tier3_min", 30))
 
     alias = admin_alias()
-    candidates = list(
-        AlertInstance.objects.using(alias)
-        .filter(status__in=["ACTIVE_TIER_1", "ACTIVE_TIER_2", "ACKNOWLEDGED"])
-        .exclude(alert_type="LIVE_LOCKOUT")
-        .order_by("triggered_at")[:500]
-    )
-
     to_tier2 = 0
     to_tier3 = 0
 
-    for cand in candidates:
+    for cand in _iter_escalation_candidates(alias):
         aid = str(cand.alert_id)
         if r.get(alert_paused_key(aid)):
             continue
 
-        # After pause expires on an ACKNOWLEDGED alert, resume from TIER_2 if >= tier2_cutoff else keep
         new_status = None
         new_tier = None
-        if cand.status in {"ACTIVE_TIER_1", "ACKNOWLEDGED"} and cand.triggered_at <= tier3_cutoff:
-            new_status = "ACTIVE_TIER_3"
-            new_tier = 3
-        elif cand.status == "ACTIVE_TIER_2" and (cand.escalated_tier2_at or cand.triggered_at) <= tier3_cutoff:
-            new_status = "ACTIVE_TIER_3"
-            new_tier = 3
-        elif cand.status == "ACTIVE_TIER_1" and cand.triggered_at <= tier2_cutoff:
-            new_status = "ACTIVE_TIER_2"
-            new_tier = 2
+        should_escalate = False
+
+        if cand.status == "ACTIVE_TIER_2" or (
+            cand.status == "ACKNOWLEDGED" and cand.escalated_tier2_at is not None
+        ):
+            tier2_anchor = cand.escalated_tier2_at or cand.triggered_at
+            if tier2_anchor <= tier3_cutoff:
+                new_status = "ACTIVE_TIER_3"
+                new_tier = 3
+                should_escalate = True
+            elif cand.status == "ACKNOWLEDGED":
+                new_status = "ACTIVE_TIER_2"
+                new_tier = 2
+        else:
+            if cand.triggered_at <= tier3_cutoff:
+                new_status = "ACTIVE_TIER_3"
+                new_tier = 3
+                should_escalate = True
+            elif cand.triggered_at <= tier2_cutoff:
+                new_status = "ACTIVE_TIER_2"
+                new_tier = 2
+                should_escalate = True
+            elif cand.status == "ACKNOWLEDGED":
+                new_status = "ACTIVE_TIER_1"
+                new_tier = 1
 
         if new_status is None:
             continue
 
+        recipients = None
+        dispatched_tier = None
         with transaction.atomic(), tenant_context(cand.org_id):
             alert = AlertInstance.objects.select_for_update().get(pk=cand.pk)
-            if alert.status == "RESOLVED":
+            if alert.status == "RESOLVED" or alert.status == new_status:
                 continue
+            if r.get(alert_paused_key(aid)):
+                continue
+
             alert.status = new_status
             update_fields = ["status"]
-            if new_tier == 2 and alert.escalated_tier2_at is None:
+            if should_escalate and new_tier == 2 and alert.escalated_tier2_at is None:
                 alert.escalated_tier2_at = cur_dt
                 update_fields.append("escalated_tier2_at")
                 to_tier2 += 1
-            elif new_tier == 3:
+                dispatched_tier = 2
+            elif should_escalate and new_tier == 3:
                 if alert.escalated_tier2_at is None:
                     alert.escalated_tier2_at = cur_dt
                     update_fields.append("escalated_tier2_at")
-                alert.escalated_tier3_at = cur_dt
-                update_fields.append("escalated_tier3_at")
+                if alert.escalated_tier3_at is None:
+                    alert.escalated_tier3_at = cur_dt
+                    update_fields.append("escalated_tier3_at")
                 to_tier3 += 1
+                dispatched_tier = 3
             alert.save(update_fields=update_fields)
 
-            slot = SensorSlot.objects.filter(pk=alert.slot_id).only("group_id").first()
-            recipients = resolve_recipients_for_alert(
-                str(alert.org_id),
-                alert.slot_id,
-                severity=alert.severity,
-                tier=new_tier,
-                group_id=slot.group_id if slot else None,
-            )
+            if dispatched_tier is not None:
+                slot = SensorSlot.objects.filter(pk=alert.slot_id).only("group_id").first()
+                recipients = resolve_recipients_for_alert(
+                    str(alert.org_id),
+                    alert.slot_id,
+                    severity=alert.severity,
+                    tier=dispatched_tier,
+                    group_id=slot.group_id if slot else None,
+                )
 
-        NotificationDispatcher.dispatch(
-            org_id=str(alert.org_id),
-            slot_id=alert.slot_id,
-            alert_id=aid,
-            alert_type=alert.alert_type,
-            severity=alert.severity,
-            status=new_status,
-            message=f"Escalated to Tier {new_tier}: {alert.message}",
-            tier=new_tier,
-            recipients=recipients,
-            event="ALERT_ESCALATED",
-        )
+        if dispatched_tier is not None:
+            NotificationDispatcher.dispatch(
+                org_id=str(alert.org_id),
+                slot_id=alert.slot_id,
+                alert_id=aid,
+                alert_type=alert.alert_type,
+                severity=alert.severity,
+                status=new_status,
+                message=f"Escalated to Tier {dispatched_tier}: {alert.message}",
+                tier=dispatched_tier,
+                recipients=recipients,
+                event="ALERT_ESCALATED",
+            )
 
     return {"escalated_tier2": to_tier2, "escalated_tier3": to_tier3}
 
@@ -131,7 +179,15 @@ def run_los_watchdog_sweep(*, now_ts: int | None = None, redis_client=None) -> d
     slots = list(
         SensorSlot.objects.using(alias)
         .filter(provisioning_status="PROVISIONED", active_unit__isnull=False)
-        .values("id", "org_id", "group_id", "name", "active_unit_id")
+        .values(
+            "id",
+            "org_id",
+            "group_id",
+            "name",
+            "active_unit_id",
+            "active_unit__last_reported_at",
+            "active_unit__bound_at",
+        )
     )
 
     offline_fired = 0
@@ -144,18 +200,19 @@ def run_los_watchdog_sweep(*, now_ts: int | None = None, redis_client=None) -> d
         unit_status = r.hgetall(f"unit:status:{unit_id}") or {}
         lwt_offline = unit_status.get("state") == "OFFLINE"
 
-        is_stale = False
-        if last_seen_raw is not None:
+        is_stale = lwt_offline
+        if not is_stale and last_seen_raw is not None:
             try:
                 if cur_ts - int(float(last_seen_raw)) > stale_ttl:
                     is_stale = True
             except (TypeError, ValueError):
                 is_stale = True
-        elif lwt_offline:
-            is_stale = True
-        else:
-            # Never seen yet cleanly since Redis boot — skip unless unit previously bound > TTL
-            continue
+        elif not is_stale:
+            fallback_dt = s.get("active_unit__last_reported_at") or s.get("active_unit__bound_at")
+            if fallback_dt is not None:
+                fallback_ts = int(fallback_dt.timestamp())
+                if cur_ts >= fallback_ts and (cur_ts - fallback_ts) > stale_ttl:
+                    is_stale = True
 
         if not is_stale:
             continue

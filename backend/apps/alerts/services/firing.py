@@ -30,6 +30,13 @@ def fire_or_keep_alert(
 ) -> tuple[AlertInstance, bool]:
     """Create ACTIVE_TIER_1 alert if none open for `(slot, alert_type, metric_code)`."""
     with transaction.atomic(), tenant_context(org_id):
+        # Lock parent SensorSlot row first so concurrent alert insertions serialize cleanly.
+        slot = (
+            SensorSlot.objects.select_for_update()
+            .filter(org_id=org_id, pk=slot_id)
+            .only("group_id")
+            .first()
+        )
         existing = (
             AlertInstance.objects.select_for_update()
             .filter(
@@ -45,7 +52,6 @@ def fire_or_keep_alert(
         if existing is not None:
             return existing, False
 
-        slot = SensorSlot.objects.filter(org_id=org_id, pk=slot_id).only("group_id").first()
         group_id = slot.group_id if slot else None
         alert = AlertInstance.objects.create(
             org_id=org_id,

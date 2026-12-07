@@ -259,35 +259,60 @@ def alert_resolve(request, alert_id: UUID):
     if not ({"owner", "operator"} & roles):
         return Response({"error": "owner or operator role required"}, status=403)
 
-    alert = AlertInstance.objects.select_related("slot").filter(org_id=org_id, alert_id=alert_id).first()
-    if alert is None:
-        return Response({"error": "alert not found"}, status=404)
-    if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
-        return Response({"error": "alert not found"}, status=404)
-
     reason = str(request.data.get("reason") or "manual_resolve").strip() or "manual_resolve"
-    with transaction.atomic():
-        alert.status = "RESOLVED"
-        alert.resolved_at = timezone.now()
-        alert.resolved_reason = reason
-        alert.save(update_fields=["status", "resolved_at", "resolved_reason"])
-        AccountActivityLog.objects.create(
-            actor=request.user,
-            org_id=org_id,
-            slot_id=alert.slot_id,
-            action="ALERT_RESOLVED",
-            details={"alert_id": str(alert.alert_id), "reason": reason},
+    already_resolved = False
+    resolved_tier = "1"
+    with transaction.atomic(), tenant_context(org_id):
+        alert = (
+            AlertInstance.objects.select_for_update()
+            .select_related("slot")
+            .filter(org_id=org_id, alert_id=alert_id)
+            .first()
         )
-    NotificationDispatcher.dispatch(
-        org_id=str(org_id),
-        slot_id=alert.slot_id,
-        alert_id=str(alert.alert_id),
-        alert_type=alert.alert_type,
-        severity=alert.severity,
-        status="RESOLVED",
-        message=f"Alert resolved ({reason})",
-        event="ALERT_RESOLVED",
-    )
+        if alert is None:
+            return Response({"error": "alert not found"}, status=404)
+        if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
+            return Response({"error": "alert not found"}, status=404)
+
+        if alert.status == "RESOLVED":
+            already_resolved = True
+        else:
+            resolved_tier = (
+                "3"
+                if alert.status == "ACTIVE_TIER_3"
+                else ("2" if alert.status == "ACTIVE_TIER_2" else "1")
+            )
+            alert.status = "RESOLVED"
+            alert.resolved_at = timezone.now()
+            alert.resolved_reason = reason
+            alert.save(update_fields=["status", "resolved_at", "resolved_reason"])
+            AccountActivityLog.objects.create(
+                actor=request.user,
+                org_id=org_id,
+                slot_id=alert.slot_id,
+                action="ALERT_RESOLVED",
+                details={"alert_id": str(alert.alert_id), "reason": reason},
+            )
+
+    if not already_resolved:
+        from apps.alerts.services.redis_keys import alert_paused_key, get_redis_client
+        from apps.monitoring.metrics import bump_alert_resolved
+
+        try:
+            get_redis_client().delete(alert_paused_key(str(alert.alert_id)))
+        except Exception:
+            pass
+        bump_alert_resolved(resolved_tier)
+        NotificationDispatcher.dispatch(
+            org_id=str(org_id),
+            slot_id=alert.slot_id,
+            alert_id=str(alert.alert_id),
+            alert_type=alert.alert_type,
+            severity=alert.severity,
+            status="RESOLVED",
+            message=f"Alert resolved ({reason})",
+            event="ALERT_RESOLVED",
+        )
     return Response(_alert_out(alert))
 
 

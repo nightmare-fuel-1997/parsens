@@ -19,15 +19,14 @@ def acknowledge_alert(
     redis_client=None,
 ) -> AlertInstance:
     """Acknowledge alert, record audit entry, and set Redis escalation pause TTL."""
-    if alert.status == "RESOLVED":
-        raise ValueError("cannot acknowledge an already RESOLVED alert")
-
     now = timezone.now()
     pause_mins = config_int("alert_acknowledgement_pause_minutes", 15)
     pause_sec = max(60, pause_mins * 60)
 
     with transaction.atomic(), tenant_context(alert.org_id):
         locked = AlertInstance.objects.select_for_update().get(pk=alert.pk)
+        if locked.status == "RESOLVED":
+            raise ValueError("cannot acknowledge an already RESOLVED alert")
         locked.status = "ACKNOWLEDGED"
         locked.acknowledged_at = now
         locked.save(update_fields=["status", "acknowledged_at"])

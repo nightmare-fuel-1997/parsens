@@ -23,9 +23,7 @@ def resolve_recipients_for_alert(
         .filter(org_id=org_id, is_active=True)
         .order_by("id")
     )
-    subs = list(
-        AlertSubscription.objects.filter(org_id=org_id, is_enabled=True)
-    )
+    subs = list(AlertSubscription.objects.filter(org_id=org_id).order_by("-id"))
     subs_by_user: dict[int, list[AlertSubscription]] = {}
     for s in subs:
         subs_by_user.setdefault(s.user_id, []).append(s)
@@ -68,8 +66,17 @@ def resolve_recipients_for_alert(
             if not matching:
                 matched = False
             else:
+                matching.sort(
+                    key=lambda sub: (
+                        2
+                        if sub.slot_id == slot_id
+                        else (1 if (group_id is not None and sub.group_id == group_id) else 0),
+                        sub.id,
+                    ),
+                    reverse=True,
+                )
                 best = matching[0]
-                if alert_rank < SEVERITY_RANK.get(best.min_severity, 1):
+                if not best.is_enabled or alert_rank < SEVERITY_RANK.get(best.min_severity, 1):
                     matched = False
                 else:
                     channels = list(best.channels or ["in_app"])
