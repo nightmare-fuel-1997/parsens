@@ -132,6 +132,30 @@ def test_velocity_ramp_drop_and_no_infinite_refire_after_resolve(api_client, org
     assert after_1["fired"] == [] and after_2["fired"] == []
     assert AlertInstance.objects.filter(org=org, slot=slot, alert_type="VELOCITY_SPIKE").exclude(status="RESOLVED").count() == 0
 
+    # Downward rapid drop produces threshold_value below baseline (< 30.2)
+    drop_start = evaluate_velocity_for_metrics(
+        org_id=str(org.org_id),
+        slot_id=slot.id,
+        metrics={"temp": 22.0},
+        ts=t0 + 200,
+        redis_client=redis_mock,
+    )
+    assert drop_start["fired"] == []
+    drop_fire = evaluate_velocity_for_metrics(
+        org_id=str(org.org_id),
+        slot_id=slot.id,
+        metrics={"temp": 21.5},
+        ts=t0 + 265,
+        redis_client=redis_mock,
+    )
+    assert drop_fire["fired"] == ["temp"]
+    drop_alert = (
+        AlertInstance.objects.filter(org=org, slot=slot, alert_type="VELOCITY_SPIKE")
+        .exclude(status="RESOLVED")
+        .latest("triggered_at")
+    )
+    assert drop_alert.threshold_value < 30.2
+
 
 @pytest.mark.django_db
 def test_breach_high_to_low_jump_resolves_high_immediately(org_factory, redis_mock):
@@ -410,6 +434,7 @@ def test_alerts_and_monitoring_celery_tasks_and_rebuild_state(org_factory, redis
 @pytest.mark.django_db
 def test_system_config_cache_and_monitoring_middlewares_and_error_reporting(org_factory, user_factory):
     import asyncio
+    from unittest.mock import MagicMock, patch
     from django.http import HttpResponse
     from django.test import RequestFactory
     from apps.monitoring import error_reporting as er
@@ -417,12 +442,17 @@ def test_system_config_cache_and_monitoring_middlewares_and_error_reporting(org_
     from apps.system_config.models import SystemConfiguration
     from apps.system_config.services import get_config_float, get_config_int, invalidate_config_cache
 
-    invalidate_config_cache()
+    invalidate_config_cache("test_int_cfg")
+    invalidate_config_cache("test_bad_cfg")
     SystemConfiguration.objects.update_or_create(key="test_int_cfg", defaults={"value": "42"})
     SystemConfiguration.objects.update_or_create(key="test_bad_cfg", defaults={"value": "not-a-num"})
     assert get_config_int("test_int_cfg", 10) == 42
+    assert get_config_int("test_int_cfg", 10, minimum=50) == 50
+    assert get_config_int("test_int_cfg", 10, maximum=20) == 20
     assert get_config_int("test_bad_cfg", 10) == 10
     assert get_config_float("test_int_cfg", 1.5) == 42.0
+    assert get_config_float("test_int_cfg", 1.5, minimum=50.0) == 50.0
+    assert get_config_float("test_int_cfg", 1.5, maximum=20.0) == 20.0
     assert get_config_float("test_bad_cfg", 1.5) == 1.5
 
     rf = RequestFactory()
@@ -457,5 +487,31 @@ def test_system_config_cache_and_monitoring_middlewares_and_error_reporting(org_
     with pytest.raises(ValueError):
         asyncio.run(ws_mw_err({"type": "websocket", "path": "/ws/slots/1/", "client": ("127.0.0.1", 1234)}, None, None))
 
-    res_msg = er.report_message("Test Alert", "Body detail", source="ops", sync=True)
-    assert res_msg["sent"] is False
+    res_disabled = er.report_message("Test Alert", "Body detail", source="ops", sync=True)
+    assert res_disabled["sent"] is False
+
+    cfg = er.ErrorReportingConfig(
+        enabled=True,
+        bot_token="123456:ABC-test-token",
+        chat_id="-100123",
+        thread_id=None,
+        api_base_url="https://api.telegram.org",
+        proxy_url="",
+        dedup_sec=60,
+        max_per_min=20,
+        timeout_sec=1.0,
+        env="test",
+        service="daphne",
+        release="v1",
+    )
+    fake_resp = MagicMock()
+    fake_resp.status = 200
+    fake_resp.read.return_value = b'{"ok": true}'
+    fake_ctx = MagicMock()
+    fake_ctx.__enter__.return_value = fake_resp
+    fake_ctx.__exit__.return_value = False
+    with patch("urllib.request.urlopen", return_value=fake_ctx):
+        res_sent = er.report_message("Test Alert", "Body detail", source="ops", sync=True, cfg=cfg)
+        assert res_sent["sent"] is True
+        res_dup = er.report_message("Test Alert", "Body detail", source="ops", sync=True, cfg=cfg)
+        assert res_dup["sent"] is False
