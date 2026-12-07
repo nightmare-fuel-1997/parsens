@@ -26,6 +26,8 @@ def evaluate_threshold_breaches(
     ts: int | None = None,
     group_id: int | None = None,
     supported_metrics: list[str] | None = None,
+    muted: bool | None = None,
+    open_alert_keys: set[tuple[int, str, str | None]] | None = None,
     redis_client=None,
 ) -> dict:
     """Evaluate sustained min/max SlotThresholds with duration & hysteresis clearance."""
@@ -38,7 +40,7 @@ def evaluate_threshold_breaches(
     if not rules:
         return {"fired": [], "resolved": []}
 
-    muted = is_slot_muted(org_id, slot_id, group_id=group_id)
+    is_muted = is_slot_muted(org_id, slot_id, group_id=group_id) if muted is None else muted
     fired: list[str] = []
     resolved: list[str] = []
 
@@ -74,28 +76,36 @@ def evaluate_threshold_breaches(
 
         recovered_any = False
         if direction != "THRESHOLD_HIGH" and (max_v is None or val <= (float(max_v) - hyst)):
-            cnt_hi = resolve_active_alerts(
-                org_id=org_id,
-                slot_id=slot_id,
-                alert_type="THRESHOLD_HIGH",
-                metric_code=metric,
-                reason="recovered_hysteresis",
-            )
-            recovered_any = recovered_any or bool(cnt_hi)
+            if open_alert_keys is None or (slot_id, "THRESHOLD_HIGH", metric) in open_alert_keys:
+                cnt_hi = resolve_active_alerts(
+                    org_id=org_id,
+                    slot_id=slot_id,
+                    alert_type="THRESHOLD_HIGH",
+                    metric_code=metric,
+                    reason="recovered_hysteresis",
+                )
+                if cnt_hi:
+                    recovered_any = True
+                    if open_alert_keys is not None:
+                        open_alert_keys.discard((slot_id, "THRESHOLD_HIGH", metric))
         if direction != "THRESHOLD_LOW" and (min_v is None or val >= (float(min_v) + hyst)):
-            cnt_lo = resolve_active_alerts(
-                org_id=org_id,
-                slot_id=slot_id,
-                alert_type="THRESHOLD_LOW",
-                metric_code=metric,
-                reason="recovered_hysteresis",
-            )
-            recovered_any = recovered_any or bool(cnt_lo)
+            if open_alert_keys is None or (slot_id, "THRESHOLD_LOW", metric) in open_alert_keys:
+                cnt_lo = resolve_active_alerts(
+                    org_id=org_id,
+                    slot_id=slot_id,
+                    alert_type="THRESHOLD_LOW",
+                    metric_code=metric,
+                    reason="recovered_hysteresis",
+                )
+                if cnt_lo:
+                    recovered_any = True
+                    if open_alert_keys is not None:
+                        open_alert_keys.discard((slot_id, "THRESHOLD_LOW", metric))
         if recovered_any:
             resolved.append(metric)
 
         if direction is not None:
-            if muted:
+            if is_muted:
                 r.delete(bkey)
                 continue
             raw_state = r.get(bkey)
@@ -123,6 +133,8 @@ def evaluate_threshold_breaches(
                     threshold_value=limit,
                     message=f"{metric} ({val}) breached {direction} limit ({limit}) for >= {duration_sec}s",
                 )
+                if open_alert_keys is not None:
+                    open_alert_keys.add((slot_id, direction, metric))
                 fired.append(f"{metric}:{direction}")
         else:
             r.delete(bkey)

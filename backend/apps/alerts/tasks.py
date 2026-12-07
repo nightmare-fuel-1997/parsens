@@ -7,6 +7,7 @@ import uuid
 
 from celery import shared_task
 
+from apps.alerts.services.rebuild_state import rebuild_alert_runtime_state
 from apps.alerts.services.redis_keys import get_redis_client
 from apps.alerts.services.sweeps import run_escalation_sweep, run_los_watchdog_sweep
 from apps.alerts.services.thresholds import refresh_all_thresholds_cache
@@ -34,6 +35,15 @@ def _run_with_lock(lock_name: str, ttl_sec: int, fn):
             r.eval(_LOCK_RELEASE_LUA, 1, lock_key, token)
         except Exception:
             pass
+
+
+@shared_task(name="alerts.rebuild_active_state_from_db", soft_time_limit=300, time_limit=360)
+def rebuild_active_state_from_db() -> dict:
+    return _run_with_lock(
+        "rebuild_active_state_from_db",
+        330,
+        rebuild_alert_runtime_state,
+    )
 
 
 @shared_task(name="alerts.cache_daily_thresholds", soft_time_limit=300, time_limit=360)

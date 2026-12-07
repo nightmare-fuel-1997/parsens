@@ -103,8 +103,8 @@ if [[ "$INJECT_BREACH" == "1" ]]; then
     $COMPOSE_BASE "${COMPOSE_FILE_ARGS[@]}" exec -T "$WORKER_SVC" python manage.py shell -c "
 import redis, os
 r=redis.Redis.from_url(os.environ.get('REDIS_URL','redis://:dev_redis_password@localhost:6379'), decode_responses=True)
-ks=[k for k in r.keys() if k.startswith('thresh:slot:') and k.endswith(':thresholds')]
-print('threshold hashes present:', len(ks), '| sample:', list(ks)[:3])" 2>/dev/null | tail -1
+ks=list(r.scan_iter('thresh:slot:*'))
+print('threshold hashes present:', len(ks), '| sample:', ks[:3])" 2>/dev/null | tail -1
   )"
   echo "   $INJECT_RESULT"
   echo "   (a full threshold-exceeding publish is the simulator/real-gateway leg —"
