@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone
@@ -165,6 +166,10 @@ def handle_command_ack(unit_id: str, payload: dict) -> dict:
     st = str(payload.get("st") or "").upper()
     if not cid or st not in {"ACK", "SUCCESS", "FAILED", "EXPIRED"}:
         return {"handled": False, "reason": "invalid_ack"}
+    try:
+        cid = str(UUID(cid))
+    except (ValueError, TypeError):
+        return {"handled": False, "reason": "invalid_ack"}
 
     now = timezone.now()
     alias = admin_alias()
@@ -179,6 +184,13 @@ def handle_command_ack(unit_id: str, payload: dict) -> dict:
 
     with transaction.atomic(), tenant_context(cmd_meta["org_id"]):
         cmd = DeviceCommand.objects.select_for_update().get(command_id=cid)
+        if cmd.status in {"SUCCESS", "FAILED", "TIMED_OUT", "EXPIRED"}:
+            return {
+                "handled": False,
+                "command_id": cid,
+                "status": cmd.status,
+                "reason": "already_terminal",
+            }
         if st == "ACK":
             if cmd.status == "SENT":
                 cmd.status = "ACK"

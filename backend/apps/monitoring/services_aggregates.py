@@ -44,7 +44,9 @@ def build_metric_hourly_for_window(bucket_start: datetime | None = None) -> int:
         sid = int(row.slot_id)
         for metric_key, raw_v in (row.metrics or {}).items():
             if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
-                grouped.setdefault((oid, sid, metric_key), []).append(float(raw_v))
+                fval = float(raw_v)
+                if math.isfinite(fval):
+                    grouped.setdefault((oid, sid, metric_key), []).append(fval)
 
     written = 0
     for (oid, sid, metric_key), vals in grouped.items():
@@ -90,9 +92,19 @@ def build_metric_daily_for_day(target_day: date | None = None) -> int:
         if total_samples <= 0:
             continue
         weighted_avg = sum(float(i.avg_val or 0) * i.sample_count for i in items) / total_samples
-        min_v = min(float(i.min_val) for i in items if i.min_val is not None)
-        max_v = max(float(i.max_val) for i in items if i.max_val is not None)
-        std_avg = sum(float(i.stddev_val or 0) * i.sample_count for i in items) / total_samples
+        min_vals = [float(i.min_val) for i in items if i.min_val is not None]
+        max_vals = [float(i.max_val) for i in items if i.max_val is not None]
+        min_v = min(min_vals) if min_vals else weighted_avg
+        max_v = max(max_vals) if max_vals else weighted_avg
+        pooled_var = (
+            sum(
+                i.sample_count
+                * (float(i.stddev_val or 0) ** 2 + (float(i.avg_val or 0) - weighted_avg) ** 2)
+                for i in items
+            )
+            / total_samples
+        )
+        std_avg = math.sqrt(max(0.0, pooled_var))
         with tenant_context(oid):
             MetricDailyAggregate.objects.update_or_create(
                 org_id=oid,

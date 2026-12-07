@@ -26,7 +26,13 @@ def get_redis_client():
     global _redis_client
     if _redis_client is None:
         url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-        _redis_client = redis.Redis.from_url(url, decode_responses=True)
+        _redis_client = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=5,
+            health_check_interval=30,
+        )
     return _redis_client
 
 
@@ -37,6 +43,10 @@ def _setup_django():
 
 def handle_message(msg, *, redis_client=None, now_ts: int | None = None) -> str:
     """Process one inbound MQTT message; returns outcome (`OK`, `DUPLICATE`, `DLQ`, `IGNORED`)."""
+    from django.db import close_old_connections
+
+    close_old_connections()
+
     from parsense.subscriber.diagnostics import (
         dispatch_command_ack,
         dispatch_reported_message,
@@ -93,8 +103,10 @@ def run():
 
     host = os.environ.get("MQTT_HOST", "emqx")
     port = int(os.environ.get("MQTT_PORT", "1883"))
-    username = os.environ.get("SUBSCRIBER_USERNAME", "").strip()
-    password = os.environ.get("SUBSCRIBER_PASSWORD", "")
+    username = (
+        os.environ.get("SUBSCRIBER_USERNAME") or os.environ.get("MQTT_USERNAME") or ""
+    ).strip()
+    password = os.environ.get("SUBSCRIBER_PASSWORD") or os.environ.get("MQTT_PASSWORD") or ""
     client_id = os.environ.get("SUBSCRIBER_CLIENT_ID", "subscriber-01")
     use_tls = os.environ.get("MQTT_TLS", "").strip().lower() in {"1", "true", "yes"}
 
@@ -126,8 +138,30 @@ def run():
     def _on_message(c, userdata, msg):
         try:
             handle_message(msg)
-            c.ack(msg.mid, msg.qos)
-        except Exception:
+            if msg.qos > 0:
+                c.ack(msg.mid, msg.qos)
+        except Exception as exc:
+            try:
+                from apps.monitoring.error_reporting import report_exception, sanitize_text
+
+                raw_preview = (
+                    msg.payload[:300].decode("utf-8", errors="replace")
+                    if isinstance(msg.payload, (bytes, bytearray))
+                    else str(msg.payload)[:300]
+                )
+                report_exception(
+                    exc,
+                    source="mqtt",
+                    context={
+                        "client_id": client_id,
+                        "topic": msg.topic,
+                        "qos": msg.qos,
+                        "mid": msg.mid,
+                        "payload_preview": sanitize_text(raw_preview, max_len=240),
+                    },
+                )
+            except Exception:
+                pass
             logger.exception("Unhandled error handling topic=%s — leaving unacked for redelivery", msg.topic)
 
     client.on_connect = _on_connect
@@ -136,21 +170,36 @@ def run():
     def _stop(signum, frame):
         global _RUNNING
         _RUNNING = False
-        try:
-            client.disconnect()
-        except Exception:
-            pass
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
-    client.connect_async(host, port, keepalive=60)
-    client.loop_start()
     try:
-        while _RUNNING:
-            if hasattr(signal, "pause"):
-                signal.pause()
-            else:
-                time.sleep(0.5)
-    finally:
-        client.loop_stop()
+        client.connect_async(host, port, keepalive=60)
+        client.loop_start()
+        try:
+            while _RUNNING:
+                if hasattr(signal, "pause"):
+                    signal.pause()
+                else:
+                    time.sleep(0.5)
+        finally:
+            try:
+                client.disconnect()
+            except Exception:
+                pass
+            client.loop_stop()
+    except Exception as exc:
+        try:
+            from apps.monitoring.error_reporting import report_exception
+
+            report_exception(
+                exc,
+                source="mqtt",
+                level="CRITICAL",
+                context={"client_id": client_id, "phase": "daemon_loop", "host": host, "port": port},
+                sync=True,
+            )
+        except Exception:
+            pass
+        raise

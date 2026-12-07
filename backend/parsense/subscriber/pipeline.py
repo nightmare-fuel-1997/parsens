@@ -138,8 +138,11 @@ def apply_clock_drift_guard(
     if isinstance(device_ts, bool) or device_ts is None:
         return server_now_ts, True
     try:
-        ts_int = int(float(device_ts))
-    except (TypeError, ValueError):
+        fval = float(device_ts)
+        if not math.isfinite(fval):
+            return server_now_ts, True
+        ts_int = int(fval)
+    except (TypeError, ValueError, OverflowError):
         return server_now_ts, True
 
     if abs(ts_int - server_now_ts) > skew_limit:
@@ -336,7 +339,7 @@ def process_telemetry_message(
         write_dlq(redis_client, reason="invalid_json", topic=topic, payload_raw=raw_payload, org_id=org_id, unit_id=unit_id)
         return "DLQ"
 
-    if not isinstance(payload, dict) or payload.get("v") != 1:
+    if not isinstance(payload, dict) or isinstance(payload.get("v"), bool) or payload.get("v") != 1:
         write_dlq(redis_client, reason="invalid_schema_version", topic=topic, payload_raw=raw_payload, org_id=org_id, unit_id=unit_id)
         return "DLQ"
 
@@ -426,7 +429,12 @@ def process_live_message(
         return "DLQ"
 
     st = str(payload.get("st") or "").upper() if isinstance(payload, dict) else ""
-    if not isinstance(payload, dict) or payload.get("v") != 1 or st not in ALLOWED_LIVE_STATES:
+    if (
+        not isinstance(payload, dict)
+        or isinstance(payload.get("v"), bool)
+        or payload.get("v") != 1
+        or st not in ALLOWED_LIVE_STATES
+    ):
         write_dlq(redis_client, reason="invalid_live_frame", topic=topic, payload_raw=raw_payload, org_id=org_id, unit_id=unit_id)
         return "DLQ"
 
@@ -445,6 +453,7 @@ def process_live_message(
     effective_ts, clock_drift = apply_clock_drift_guard(payload.get("ts"), server_now)
 
     live_key = f"live:session:{slot_id}"
+    end_reason = str(payload.get("r") or "").strip().lower() or None
     session_doc = {
         "st": st,
         "sid": str(payload.get("sid") or ""),
@@ -454,6 +463,8 @@ def process_live_message(
         "ts": effective_ts,
         "metrics": metrics,
     }
+    if end_reason is not None:
+        session_doc["r"] = end_reason
     if st == "ENDED":
         redis_client.delete(live_key)
     else:
@@ -490,5 +501,20 @@ def process_live_message(
         )
     except Exception:
         logger.debug("live velocity evaluation failed", exc_info=True)
+
+    if st == "ENDED":
+        try:
+            from apps.alerts.services.live_lockout import handle_live_session_ended
+
+            handle_live_session_ended(
+                org_id=org_id,
+                slot_id=slot_id,
+                reason=end_reason,
+                sid=session_doc["sid"],
+                trig=session_doc["trig"],
+                redis_client=redis_client,
+            )
+        except Exception:
+            logger.debug("live lockout evaluation failed", exc_info=True)
 
     return "OK"

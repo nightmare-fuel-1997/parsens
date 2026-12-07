@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -48,11 +49,25 @@ K_TENANT_COST = "metrics:tenant_cost:{org}"
 _LATENCY_RING_MAX = 2000
 
 
+_METRICS_REDIS_LOCK = threading.Lock()
+_METRICS_REDIS_CLIENTS: dict[str, object] = {}
+
+
 def _metrics_redis():
     import redis
 
     url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-    return redis.Redis.from_url(url, decode_responses=True, socket_timeout=0.6)
+    with _METRICS_REDIS_LOCK:
+        client = _METRICS_REDIS_CLIENTS.get(url)
+        if client is None:
+            client = redis.Redis.from_url(
+                url,
+                decode_responses=True,
+                socket_connect_timeout=0.6,
+                socket_timeout=0.6,
+            )
+            _METRICS_REDIS_CLIENTS[url] = client
+        return client
 
 
 def _safe(fn, *args, **kwargs):
