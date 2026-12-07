@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import type {
   AlertItem,
@@ -44,6 +44,11 @@ const RANGE_OPTIONS: { value: TelemetryRange; label: string }[] = [
   { value: '7d', label: '۷ ر' },
   { value: '180d', label: '۱۸۰ ر' },
 ];
+
+function rangeToStartIso(r: TelemetryRange): string {
+  const hours = r === '1h' ? 1 : r === '24h' ? 24 : r === '7d' ? 24 * 7 : 24 * 180;
+  return new Date(Date.now() - hours * 3600_000).toISOString();
+}
 
 function findNullRanges(points: ChartPoint[], gapLabel = 'قطع داده'): IndexRange[] {
   const ranges: IndexRange[] = [];
@@ -97,6 +102,9 @@ export function SlotDetailPage() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
 
   const [range, setRange] = useState<TelemetryRange>('24h');
+  const rangeRef = useRef<TelemetryRange>(range);
+  rangeRef.current = range;
+  const loadedRangeRef = useRef<{ slotId: string; range: TelemetryRange } | null>(null);
   const [metricView, setMetricView] = useState<'temp' | 'humidity'>('temp');
   const [configOpen, setConfigOpen] = useState(false);
   const [rebootOpen, setRebootOpen] = useState(false);
@@ -119,9 +127,11 @@ export function SlotDetailPage() {
         if (signal?.aborted) return;
         setSlot(loadedSlot);
 
+        const activeRange = rangeRef.current;
+        const startIso = encodeURIComponent(rangeToStartIso(activeRange));
         const [latestR, seriesR, thrR, rocR, histR, photoR, cmdR, alertR] = await Promise.allSettled([
           api<TelemetryPoint>(`/slots/${slotId}/telemetry/latest/`, { signal }),
-          api<TelemetryPoint[]>(`/slots/${slotId}/telemetry/?range=${range}`, { signal }),
+          api<TelemetryPoint[]>(`/slots/${slotId}/telemetry/?start=${startIso}&limit=500`, { signal }),
           api<SlotThreshold[]>(`/thresholds/?slot_id=${encodeURIComponent(slotId)}`, { signal }),
           api<RocConfigResponse>(`/slots/${slotId}/roc-config/`, { signal }),
           api<HardwareHistoryItem[]>(`/slots/${slotId}/hardware-history/`, { signal }),
@@ -131,6 +141,7 @@ export function SlotDetailPage() {
         ]);
         if (signal?.aborted) return;
 
+        loadedRangeRef.current = { slotId, range: activeRange };
         setLatest(latestR.status === 'fulfilled' ? latestR.value : null);
         setSeries(
           seriesR.status === 'fulfilled' && Array.isArray(seriesR.value)
@@ -150,7 +161,7 @@ export function SlotDetailPage() {
         }
       }
     },
-    [slotId, range],
+    [slotId],
   );
 
   useEffect(() => {
@@ -165,19 +176,28 @@ export function SlotDetailPage() {
   // Reload telemetry points smoothly when user switches range without wiping the whole page.
   useEffect(() => {
     if (!slot || loading) return;
+    if (loadedRangeRef.current?.slotId === slotId && loadedRangeRef.current?.range === range) {
+      return;
+    }
     const ac = new AbortController();
-    api<TelemetryPoint[]>(`/slots/${slotId}/telemetry/?range=${range}`, { signal: ac.signal })
+    const startIso = encodeURIComponent(rangeToStartIso(range));
+    api<TelemetryPoint[]>(`/slots/${slotId}/telemetry/?start=${startIso}&limit=500`, { signal: ac.signal })
       .then((pts) => {
-        if (!ac.signal.aborted && Array.isArray(pts)) setSeries(sortTelemetryChronological(pts));
+        if (!ac.signal.aborted && Array.isArray(pts)) {
+          loadedRangeRef.current = { slotId, range };
+          setSeries(sortTelemetryChronological(pts));
+        }
       })
       .catch(() => {});
     return () => ac.abort();
   }, [slotId, range, slot?.id, loading]);
 
   // Live slot telemetry subscription when online
+  const slotEntityId = slot?.id;
+  const slotStatus = slot?.provisioning_status;
   useEffect(() => {
-    if (!slot || isSlotOffline(slot.provisioning_status) || isSlotPending(slot.provisioning_status)) return;
-    const sock = new ParsenseSocket(`/ws/slots/${slot.id}/telemetry`, {
+    if (!slotEntityId || isSlotOffline(slotStatus) || isSlotPending(slotStatus)) return;
+    const sock = new ParsenseSocket(`/ws/slots/${slotEntityId}/telemetry`, {
       onMessage: (payload) => {
         if (payload && typeof payload === 'object' && 'metrics' in payload) {
           const raw = payload as Partial<TelemetryPoint>;
@@ -185,7 +205,7 @@ export function SlotDetailPage() {
             server_received_ts: raw.server_received_ts ?? prev?.server_received_ts ?? new Date().toISOString(),
             device_ts: raw.device_ts ?? prev?.device_ts ?? null,
             jalali_ts: raw.jalali_ts ?? prev?.jalali_ts ?? '',
-            slot_id: raw.slot_id ?? idKey(slot.id),
+            slot_id: raw.slot_id ?? idKey(slotEntityId),
             unit_id: raw.unit_id ?? prev?.unit_id ?? null,
             metrics: raw.metrics ?? prev?.metrics ?? {},
             sensor_errors: Array.isArray(raw.sensor_errors) ? raw.sensor_errors : [],
@@ -196,7 +216,7 @@ export function SlotDetailPage() {
     });
     sock.connect();
     return () => sock.disconnect();
-  }, [slot]);
+  }, [slotEntityId, slotStatus]);
 
   const activeAlert = useMemo(
     () => alerts.find((a) => isAlertActive(a.status)) ?? alerts[0] ?? undefined,
@@ -295,7 +315,11 @@ export function SlotDetailPage() {
   const handleExport = async () => {
     setBusyAction('export');
     try {
-      await apiDownload(`/slots/${slot.id}/telemetry/export/?format=csv&range=${range}`, `parsense-${slot.code}-${range}.csv`);
+      const startIso = encodeURIComponent(rangeToStartIso(range));
+      await apiDownload(
+        `/slots/${slot.id}/telemetry/export/?export_format=csv&start=${startIso}`,
+        `parsense-${slot.code}-${range}.csv`,
+      );
       push({ title: 'فایل خروجی آماده شد', detail: 'داده‌ها با زمان شمسی و اختلاف ساعت دانلود شدند.', tone: 'fill' });
     } catch (e) {
       push({ title: 'خطا در دریافت خروجی', detail: errorMessage(e), tone: 'warn' });

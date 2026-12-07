@@ -211,7 +211,7 @@ export function AlertsPage() {
   const handleExport = async () => {
     setExportBusy(true);
     try {
-      await apiDownload('/alerts/export/?format=csv', 'parsense-alerts.csv');
+      await apiDownload('/alerts/export/?export_format=csv', 'parsense-alerts.csv');
       push({ title: 'فایل خروجی هشدارها آماده شد', tone: 'fill' });
     } catch (e) {
       push({ title: 'خطا در دریافت خروجی', detail: errorMessage(e), tone: 'warn' });
