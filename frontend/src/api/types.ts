@@ -109,7 +109,13 @@ export interface TelemetryPoint {
 }
 
 export type AlertSeverity = 'CRITICAL' | 'WARNING' | 'INFO';
-export type AlertStatus = 'ACTIVE' | 'ACKNOWLEDGED' | 'RESOLVED';
+export type AlertStatus =
+  | 'ACTIVE'
+  | 'ACTIVE_TIER_1'
+  | 'ACTIVE_TIER_2'
+  | 'ACTIVE_TIER_3'
+  | 'ACKNOWLEDGED'
+  | 'RESOLVED';
 
 export interface AlertItem {
   alert_id: string;

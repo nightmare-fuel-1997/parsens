@@ -89,7 +89,11 @@ def _filtered_alerts_qs(request, org_id: str, is_staff_sess: bool):
             qs = qs.filter(slot_id__in=allowed)
     status = request.query_params.get("status")
     if status:
-        qs = qs.filter(status=status)
+        norm = status.strip().upper()
+        if norm == "ACTIVE":
+            qs = qs.filter(status__startswith="ACTIVE")
+        else:
+            qs = qs.filter(status=norm)
     slot_id = request.query_params.get("slot_id")
     if slot_id:
         qs = qs.filter(slot_id=slot_id)

@@ -24,7 +24,7 @@ import { api, apiDownload } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { faNum } from '../lib/format';
 import { useLive } from '../lib/LiveContext';
-import { idKey, sameId } from '../lib/slotStatus';
+import { formatMuteEnd, idKey, isAlertActive, sameId } from '../lib/slotStatus';
 import { MOCK_ALERT_7D } from '../mocks/mockData';
 
 type StatusTab = 'ALL' | 'ACTIVE' | 'ACKNOWLEDGED' | 'RESOLVED';
@@ -120,7 +120,7 @@ export function AlertsPage() {
   }, [slots]);
 
   const counts = useMemo(() => {
-    const active = alerts.filter((a) => a.status === 'ACTIVE');
+    const active = alerts.filter((a) => isAlertActive(a.status));
     const acked = alerts.filter((a) => a.status === 'ACKNOWLEDGED');
     const resolved = alerts.filter((a) => a.status === 'RESOLVED');
     const tier3 = active.filter((a) => Boolean(a.escalated_tier3_at)).length;
@@ -139,7 +139,9 @@ export function AlertsPage() {
 
   const filteredAlerts = useMemo(() => {
     return alerts.filter((a) => {
-      if (statusTab !== 'ALL' && a.status !== statusTab) return false;
+      if (statusTab !== 'ALL') {
+        if (statusTab === 'ACTIVE' ? !isAlertActive(a.status) : a.status !== statusTab) return false;
+      }
       if (sevFilter !== 'ALL' && a.severity !== sevFilter) return false;
       return true;
     });
@@ -381,7 +383,7 @@ export function AlertsPage() {
             <section key={group.id} className="al-group" aria-label={group.title}>
               <div className="al-group__head">
                 <h2 className="al-group__title">{group.title}</h2>
-                <Pill tone={group.items.some((i) => i.status === 'ACTIVE') ? 'warn' : 'neutral'}>
+                <Pill tone={group.items.some((i) => isAlertActive(i.status)) ? 'warn' : 'neutral'}>
                   {faNum(group.items.length)} رخداد
                 </Pill>
               </div>
@@ -444,7 +446,7 @@ export function AlertsPage() {
                       </div>
 
                       <div className="al-row__actions">
-                        {alert.status === 'ACTIVE' ? (
+                        {isAlertActive(alert.status) ? (
                           <Button
                             size="sm"
                             loading={isBusy}
@@ -515,7 +517,7 @@ export function AlertsPage() {
                       <div className="al-item__sub">{m.reason}</div>
                     </div>
                     <div className="row" style={{ gap: 6 }}>
-                      <Pill tone="line">تا <Ltr>{m.ends_at_jalali ?? '۲۱:۰۰'}</Ltr></Pill>
+                      <Pill tone="line">تا <Ltr>{formatMuteEnd(m)}</Ltr></Pill>
                       <Button
                         size="sm"
                         variant="ghost"

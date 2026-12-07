@@ -123,16 +123,24 @@ def installation_requests(request):
     roles = set(claims.get("roles", []))
 
     if request.method == "GET":
+        status_param = (request.query_params.get("status") or "").strip().upper()
+        if status_param == "PENDING_REVIEW":
+            status_param = "PENDING"
         if request.user.is_platform_staff and not org_id:
             denied = staff_denied(request, PLATFORM_ORG_READ_ROLES | INSTALLER_STAFF_ROLES)
             if denied is not None:
                 return denied
-            rows = InstallationRequest.objects.using(admin_alias()).order_by("-created_at")[:200]
+            qs = InstallationRequest.objects.using(admin_alias()).order_by("-created_at")
+            if status_param:
+                qs = qs.filter(status=status_param)
+            rows = qs[:200]
             return Response([_req_out(r) for r in rows])
         if not org_id:
             return Response({"error": "no active org"}, status=403)
-        rows = InstallationRequest.objects.filter(org_id=org_id).order_by("-created_at")
-        return Response([_req_out(r) for r in rows])
+        qs = InstallationRequest.objects.filter(org_id=org_id).order_by("-created_at")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return Response([_req_out(r) for r in qs])
 
     if not org_id or "owner" not in roles:
         return Response({"error": "only org owner may request installation"}, status=403)
@@ -198,6 +206,7 @@ def review_installation_request(request, request_id: int):
                 installer_user=installer,
                 notes=data.get("notes", ""),
             )
+            req_obj.refresh_from_db(using=admin_alias())
             return Response({"request": _req_out(req_obj), "job": _job_out(job)})
         else:
             reason = (data.get("reason") or "").strip()

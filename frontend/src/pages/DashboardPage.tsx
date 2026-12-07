@@ -28,9 +28,12 @@ import { clock, faNum, formatValue } from '../lib/format';
 import { useLive } from '../lib/LiveContext';
 import {
   formatJalaliClock,
+  formatMuteEnd,
   hasMetric,
   hasSensorError,
   idKey,
+  isAlertActive,
+  isMuteCurrentlyActive,
   isSlotFault,
   isSlotOffline,
   isSlotOnline,
@@ -202,7 +205,7 @@ export function DashboardPage() {
     // Default hero selection prioritizes active critical alert slot
     setFocusedSlotId((prev) => {
       if (prev && nextSlots.some((s) => sameId(s.id, prev))) return prev;
-      const hotAlert = nextAlerts.find((a) => a.status === 'ACTIVE');
+      const hotAlert = nextAlerts.find((a) => isAlertActive(a.status));
       return idKey(hotAlert?.slot_id ?? nextSlots[0]?.id);
     });
   }, []);
@@ -275,7 +278,7 @@ export function DashboardPage() {
     const map = new Map<string, AlertItem>();
     alerts.forEach((a) => {
       const k = idKey(a.slot_id);
-      if (a.status === 'ACTIVE' && k && !map.has(k)) {
+      if (isAlertActive(a.status) && k && !map.has(k)) {
         map.set(k, a);
       }
     });
@@ -285,7 +288,7 @@ export function DashboardPage() {
   const mutedIds = useMemo(() => {
     const set = new Set<string>();
     mutes.forEach((m) => {
-      if (!m.is_active) return;
+      if (!isMuteCurrentlyActive(m)) return;
       if (m.slot_id != null) set.add(idKey(m.slot_id));
       if (m.group_id != null) {
         slots.filter((s) => sameId(s.group_id, m.group_id)).forEach((s) => set.add(idKey(s.id)));
@@ -300,9 +303,10 @@ export function DashboardPage() {
     const los = slots.filter((s) => isSlotOffline(s.provisioning_status)).length;
     const pending = slots.filter((s) => isSlotPending(s.provisioning_status)).length;
     const sla = total > 0 ? Math.round((online / total) * 1000) / 10 : 0;
-    const activeAlerts = alerts.filter((a) => a.status === 'ACTIVE').length;
+    const activeAlerts = alerts.filter((a) => isAlertActive(a.status)).length;
     const mutedCount = mutedIds.size;
-    const latestMuteEnd = mutes.find((m) => m.is_active)?.ends_at_jalali;
+    const activeMute = mutes.find((m) => isMuteCurrentlyActive(m));
+    const latestMuteEnd = activeMute ? formatMuteEnd(activeMute) : undefined;
     return { total, online, los, pending, sla, activeAlerts, mutedCount, latestMuteEnd };
   }, [slots, alerts, mutedIds, mutes]);
 

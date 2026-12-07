@@ -1,5 +1,29 @@
 /** Normalization helpers bridging live Django API enums/IDs and mock fixtures. */
 
+import { jalaliDateTime } from './format';
+
+export function isAlertActive(status?: string | null): boolean {
+  return status === 'ACTIVE' || Boolean(status && status.startsWith('ACTIVE_TIER_'));
+}
+
+export function isMuteCurrentlyActive(
+  m: { is_active?: boolean; starts_at?: string; ends_at?: string },
+  now = Date.now(),
+): boolean {
+  if (typeof m.is_active === 'boolean') return m.is_active;
+  const endMs = m.ends_at ? Date.parse(m.ends_at) : NaN;
+  if (Number.isNaN(endMs) || now > endMs) return false;
+  const startMs = m.starts_at ? Date.parse(m.starts_at) : NaN;
+  return Number.isNaN(startMs) || now >= startMs;
+}
+
+export function formatMuteEnd(m: { ends_at_jalali?: string; ends_at?: string }): string {
+  if (m.ends_at_jalali) return m.ends_at_jalali;
+  if (!m.ends_at) return '—';
+  const d = new Date(m.ends_at);
+  return Number.isNaN(d.getTime()) ? '—' : jalaliDateTime.format(d);
+}
+
 export function idKey(id: string | number | null | undefined): string {
   return id == null ? '' : String(id);
 }

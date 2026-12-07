@@ -40,7 +40,9 @@ export function MuteCreateModal({
     e.preventDefault();
     setBusy(true);
     try {
-      const [kind, id] = target.split(':');
+      const effectiveTarget =
+        target || (slots[0] ? `slot:${slots[0].id}` : groups[0] ? `group:${groups[0].id}` : '');
+      const [kind, id] = effectiveTarget.split(':');
       const now = Date.now();
       const created = await api<MaintenanceMute>('/mutes/', {
         method: 'POST',

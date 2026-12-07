@@ -17,6 +17,7 @@ import {
   hasMetric,
   hasSensorError,
   idKey,
+  isAlertActive,
   isSlotFault,
   isSlotOffline,
   isSlotOnline,
@@ -142,7 +143,7 @@ export function GroupsPage() {
     const map = new Map<string, AlertItem>();
     alerts.forEach((a) => {
       const k = idKey(a.slot_id);
-      if (a.status === 'ACTIVE' && k && !map.has(k)) map.set(k, a);
+      if (isAlertActive(a.status) && k && !map.has(k)) map.set(k, a);
     });
     return map;
   }, [alerts]);

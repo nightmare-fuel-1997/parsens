@@ -27,6 +27,7 @@ import {
   hasMetric,
   hasSensorError,
   idKey,
+  isAlertActive,
   isSlotFault,
   isSlotOffline,
   isSlotPending,
@@ -198,7 +199,7 @@ export function SlotDetailPage() {
   }, [slot]);
 
   const activeAlert = useMemo(
-    () => alerts.find((a) => a.status === 'ACTIVE') ?? alerts[0] ?? undefined,
+    () => alerts.find((a) => isAlertActive(a.status)) ?? alerts[0] ?? undefined,
     [alerts],
   );
 
@@ -550,7 +551,7 @@ export function SlotDetailPage() {
           </div>
 
           <div className="sd-banner__actions">
-            {activeAlert && activeAlert.status === 'ACTIVE' ? (
+            {activeAlert && isAlertActive(activeAlert.status) ? (
               <Button
                 variant="on-fill"
                 size="sm"
