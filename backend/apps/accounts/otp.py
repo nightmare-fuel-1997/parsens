@@ -27,6 +27,46 @@ DEFAULT_OTP_TTL_SEC = 180
 DEFAULT_OTP_MAX_ATTEMPTS = 5
 OTP_COOLDOWN_SEC = 60
 
+LUA_VERIFY_OTP = """
+local otp_key = KEYS[1]
+local cd_key = KEYS[2]
+local actual_hash = ARGV[1]
+local max_attempts = tonumber(ARGV[2])
+
+local raw = redis.call('GET', otp_key)
+if not raw then
+  return {'ERR', 'invalid_or_expired_otp'}
+end
+local ok, rec = pcall(cjson.decode, raw)
+if not ok or type(rec) ~= 'table' then
+  redis.call('DEL', otp_key)
+  return {'ERR', 'invalid_or_expired_otp'}
+end
+local attempts = tonumber(rec['attempts']) or 0
+if attempts >= max_attempts then
+  redis.call('DEL', otp_key)
+  return {'ERR', 'otp_attempts_exceeded'}
+end
+if tostring(rec['hash'] or '') == actual_hash then
+  redis.call('DEL', otp_key)
+  redis.call('DEL', cd_key)
+  return {'OK', ''}
+end
+attempts = attempts + 1
+if attempts >= max_attempts then
+  redis.call('DEL', otp_key)
+  return {'ERR', 'otp_attempts_exceeded'}
+end
+local pttl = redis.call('PTTL', otp_key)
+if pttl <= 0 then
+  redis.call('DEL', otp_key)
+  return {'ERR', 'invalid_or_expired_otp'}
+end
+rec['attempts'] = attempts
+redis.call('PSETEX', otp_key, pttl, cjson.encode(rec))
+return {'ERR', 'invalid_or_expired_otp'}
+"""
+
 _redis_client = None
 _custom_dispatcher: Callable[[object, str, str], None] | None = None
 
@@ -35,7 +75,12 @@ def get_redis_client():
     global _redis_client
     if _redis_client is None:
         redis_url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-        _redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
+        _redis_client = redis.Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=5,
+        )
     return _redis_client
 
 
@@ -116,7 +161,7 @@ def request_otp(user, channel: str, *, client=None) -> tuple[bool, int, str | No
 
     r = client or get_redis_client()
     cd_key = _cooldown_key(user.id)
-    if r.get(cd_key):
+    if not r.set(cd_key, "1", nx=True, ex=OTP_COOLDOWN_SEC):
         ttl = r.ttl(cd_key)
         return False, max(1, int(ttl) if isinstance(ttl, int) and ttl > 0 else OTP_COOLDOWN_SEC), "otp_cooldown"
 
@@ -129,7 +174,6 @@ def request_otp(user, channel: str, *, client=None) -> tuple[bool, int, str | No
         "issued_at": int(timezone.now().timestamp()),
     }
     r.set(_otp_key(user.id), json.dumps(record), ex=ttl_sec)
-    r.set(cd_key, "1", ex=OTP_COOLDOWN_SEC)
     dispatch_otp_code(user, code, channel)
     return True, ttl_sec, None
 
@@ -145,6 +189,20 @@ def verify_otp(user, code: str, *, client=None) -> tuple[bool, str | None]:
 
     r = client or get_redis_client()
     key = _otp_key(user.id)
+    cd_key = _cooldown_key(user.id)
+    max_attempts = _config_int("otp_max_attempts", DEFAULT_OTP_MAX_ATTEMPTS)
+    actual = _hash_otp(user.id, candidate)
+
+    try:
+        res = r.eval(LUA_VERIFY_OTP, 2, key, cd_key, actual, str(max_attempts))
+        status = str(res[0]) if res else "ERR"
+        err_code = str(res[1]) if res and len(res) > 1 and res[1] else None
+        if status == "OK":
+            return True, None
+        return False, err_code or "invalid_or_expired_otp"
+    except (AttributeError, NotImplementedError):
+        pass
+
     raw = r.get(key)
     if not raw:
         return False, "invalid_or_expired_otp"
@@ -155,17 +213,15 @@ def verify_otp(user, code: str, *, client=None) -> tuple[bool, str | None]:
         r.delete(key)
         return False, "invalid_or_expired_otp"
 
-    max_attempts = _config_int("otp_max_attempts", DEFAULT_OTP_MAX_ATTEMPTS)
     attempts = int(record.get("attempts", 0))
     if attempts >= max_attempts:
         r.delete(key)
         return False, "otp_attempts_exceeded"
 
     expected = str(record.get("hash", ""))
-    actual = _hash_otp(user.id, candidate)
     if hmac.compare_digest(expected, actual):
         r.delete(key)
-        r.delete(_cooldown_key(user.id))
+        r.delete(cd_key)
         return True, None
 
     attempts += 1
@@ -175,6 +231,8 @@ def verify_otp(user, code: str, *, client=None) -> tuple[bool, str | None]:
 
     record["attempts"] = attempts
     ttl = r.ttl(key)
-    rem_ttl = int(ttl) if isinstance(ttl, int) and ttl > 0 else DEFAULT_OTP_TTL_SEC
-    r.set(key, json.dumps(record), ex=rem_ttl)
+    if not (isinstance(ttl, int) and ttl > 0):
+        r.delete(key)
+        return False, "invalid_or_expired_otp"
+    r.set(key, json.dumps(record), ex=int(ttl))
     return False, "invalid_or_expired_otp"
