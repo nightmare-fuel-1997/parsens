@@ -16,6 +16,9 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+_ALLOWED_PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
 from apps.accounts.permissions import (
     _claims,
     can_access_group,
@@ -417,7 +420,12 @@ def slot_detail(request, slot_id: int):
         update_fields.append("report_interval_sec")
 
     if update_fields:
-        slot.save(update_fields=update_fields)
+        with transaction.atomic():
+            slot.save(update_fields=update_fields)
+            if "report_interval_sec" in update_fields and slot.active_unit_id:
+                unit = DeviceUnit.objects.select_for_update().get(unit_id=slot.active_unit_id)
+                unit.desired_config_version += 1
+                unit.save(update_fields=["desired_config_version"])
         if "report_interval_sec" in update_fields and slot.active_unit_id:
             from apps.provisioning.services import publish_desired_config_for_slot
 
@@ -736,10 +744,19 @@ def slot_photos(request, slot_id: int):
     upload = request.FILES.get("file")
     file_url = (request.data.get("file_url") or "").strip()
     if upload is not None:
-        ext = os.path.splitext(upload.name)[1].lower()[:10] or ".jpg"
+        ext = os.path.splitext(upload.name or "")[1].lower()
+        if ext not in _ALLOWED_PHOTO_EXTS:
+            return Response({"error": "unsupported image type"}, status=400)
+        if getattr(upload, "size", 0) > _MAX_PHOTO_BYTES:
+            return Response({"error": "image exceeds 5MB limit"}, status=400)
         rel_path = f"slots/{org_id}/{slot.id}/{uuid4().hex}{ext}"
         saved = default_storage.save(rel_path, upload)
         file_url = str(getattr(settings, "MEDIA_URL", "/media/")).rstrip("/") + "/" + saved.lstrip("/")
+    else:
+        if file_url and (
+            len(file_url) > 500 or not file_url.startswith(("https://", "http://", "/media/"))
+        ):
+            return Response({"error": "invalid file_url"}, status=400)
     if not file_url:
         return Response({"error": "file or file_url is required"}, status=400)
 
@@ -789,6 +806,8 @@ def slot_photo_delete(request, slot_id: int, photo_id: int):
         return Response({"error": "no active org"}, status=403)
     if not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims):
         return Response({"error": "forbidden"}, status=403)
+    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot_id):
+        return Response({"error": "slot not found"}, status=404)
     photo = DevicePhoto.objects.filter(org_id=org_id, slot_id=slot_id, pk=photo_id).first()
     if photo is None:
         return Response({"error": "photo not found"}, status=404)

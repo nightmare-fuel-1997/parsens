@@ -13,7 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.permissions import _claims, can_access_slot
-from apps.common.excel import build_xlsx_bytes
+from apps.common.excel import build_xlsx_bytes, sanitize_spreadsheet_cell
 from apps.common.jalali import format_jalali_datetime, format_tehran_iso
 from apps.common.schemas import TAG_TELEMETRY, error_responses
 from apps.devices.models import SensorSlot
@@ -283,8 +283,8 @@ def slot_telemetry_export(request, slot_id: int):
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerow([sanitize_spreadsheet_cell(h) for h in headers])
+    writer.writerows([[sanitize_spreadsheet_cell(c) for c in row] for row in rows])
     resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = f'attachment; filename="parsense-slot-{slot.id}.csv"'
     return resp

@@ -29,7 +29,11 @@ def _where_node_has_org_filter(node) -> bool:
         lookup_name = getattr(child, "lookup_name", None)
         rhs = getattr(child, "rhs", None)
         if col == "org_id" and not getattr(child, "negated", False):
-            if lookup_name == "exact" and rhs not in (None, ""):
+            if (
+                lookup_name == "exact"
+                and rhs not in (None, "")
+                and not hasattr(rhs, "resolve_expression")
+            ):
                 results.append(True)
                 continue
             if (
@@ -62,7 +66,11 @@ class TenantSafeTelemetryQuerySet(models.QuerySet):
         clone = super().using(alias)
         from django.db import connections
 
-        if alias == "admin" or (alias is not None and "admin" not in connections.databases):
+        if alias == "admin" or (
+            alias == "default"
+            and "admin" not in connections.databases
+            and connections["default"].vendor == "sqlite"
+        ):
             clone._admin_unscoped = True
         else:
             clone._admin_unscoped = False

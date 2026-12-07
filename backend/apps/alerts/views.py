@@ -41,7 +41,7 @@ from apps.alerts.services.ack import acknowledge_alert
 from apps.alerts.services.notifications import NotificationDispatcher
 from apps.alerts.services.thresholds import apply_profile_to_slot
 from apps.auditing.models import AccountActivityLog
-from apps.common.excel import build_xlsx_bytes
+from apps.common.excel import build_xlsx_bytes, sanitize_spreadsheet_cell
 from apps.common.jalali import format_jalali_datetime, format_tehran_iso
 from apps.common.schemas import CONFLICT_RESPONSE, TAG_ALERTS, error_responses
 from apps.devices.models import SensorGroup, SensorSlot
@@ -193,8 +193,8 @@ def export_alerts(request):
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerow([sanitize_spreadsheet_cell(h) for h in headers])
+    writer.writerows([[sanitize_spreadsheet_cell(c) for c in row] for row in rows])
     resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = 'attachment; filename="parsense-alerts.csv"'
     return resp
@@ -606,6 +606,13 @@ def maintenance_mute_delete(request, mute_id: int):
     mute = MaintenanceMute.objects.filter(org_id=org_id, pk=mute_id).first()
     if mute is None:
         return Response({"error": "mute not found"}, status=404)
+    if mute.slot_id is None and mute.group_id is None:
+        if "owner" not in roles:
+            return Response({"error": "only owner may delete org-wide mutes"}, status=403)
+    if mute.slot_id is not None and not can_access_slot(request.user, org_id, mute.slot_id):
+        return Response({"error": "slot outside scope"}, status=403)
+    if mute.group_id is not None and not can_access_group(request.user, org_id, mute.group_id):
+        return Response({"error": "group outside scope"}, status=403)
     mute.delete()
     return Response(status=204)
 
