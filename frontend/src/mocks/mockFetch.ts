@@ -20,13 +20,17 @@ import type {
   OrgRoleValue,
   PlatformAuditLogItem,
   PlatformOrgItem,
+  ReportMetric,
   RoleScopeItem,
   SupportSessionRecord,
+  TelemetryRange,
 } from '../api/types';
 import {
+  getDailyRangeForReport,
   getLatestForSlot,
   getMockAggregatesForSlot,
   getSeriesForSlot,
+  getSlotReportRows,
   INITIAL_ALERTS,
   MOCK_ALERT_SUBSCRIPTIONS,
   MOCK_AUDIT_LOGS,
@@ -51,7 +55,6 @@ import {
   ORG_ALBORZ_ID,
   ORG_RAZI_ID,
   ORG_SEPEHR_ID,
-  type TelemetryRange,
 } from './mockData';
 
 const ORGS: OrgMembership[] = [
@@ -764,6 +767,52 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
       return new Response(null, { status: 204 });
     }
     return json(200, groupsState[idx]);
+  }
+
+  // Telemetry summary + report endpoints
+  if (path === '/api/v1/slots/telemetry/summary/' && method === 'GET') {
+    const limit = Math.max(0, Math.min(100, Number(parsed.searchParams.get('limit') ?? '24')));
+    const orgSlots = slotsState.filter((s) => s.org_id === activeOrgId && s.provisioning_status !== 'PENDING_INSTALL' && s.provisioning_status !== 'PENDING_INSTALLATION');
+    const items: Record<string, { latest: ReturnType<typeof getLatestForSlot>; series: ReturnType<typeof getSeriesForSlot> }> = {};
+    orgSlots.forEach((slot) => {
+      items[String(slot.id)] = {
+        latest: getLatestForSlot(slot),
+        series: limit > 0 ? getSeriesForSlot(slot, '24h').slice(-limit) : [],
+      };
+    });
+    return json(200, { items });
+  }
+
+  if (path === '/api/v1/telemetry/report-summary/' && method === 'GET') {
+    const preset = (parsed.searchParams.get('preset') ?? '7d') as 'today' | '7d' | '30d';
+    const metric = (parsed.searchParams.get('metric') ?? 'temp') as ReportMetric;
+    const groupId = parsed.searchParams.get('group_id');
+    const slotId = parsed.searchParams.get('slot_id');
+    const orgSlots = slotsState.filter((s) => s.org_id === activeOrgId);
+    const scoped = slotId
+      ? orgSlots.filter((s) => String(s.id) === slotId)
+      : groupId
+        ? orgSlots.filter((s) => String(s.group_id) === groupId)
+        : orgSlots;
+    const days = getDailyRangeForReport(metric, preset, groupId ?? slotId ?? 'all');
+    const rows = getSlotReportRows(scoped, metric, preset);
+    const avgs = days.map((d) => d.avg).filter((v): v is number => v !== null);
+    const mins = days.map((d) => d.min).filter((v): v is number => v !== null);
+    const maxs = days.map((d) => d.max).filter((v): v is number => v !== null);
+    const alerts = days.reduce((s, d) => s + (d.alerts ?? 0), 0);
+    return json(200, {
+      span_label: preset === 'today' ? 'امروز' : preset === '30d' ? '۳۰ روز اخیر' : '۷ روز اخیر',
+      start_iso: new Date(Date.now() - (preset === 'today' ? 1 : preset === '30d' ? 30 : 7) * 86_400_000).toISOString(),
+      threshold_value: metric === 'temp' ? 28 : null,
+      kpis: {
+        avg: avgs.length ? Number((avgs.reduce((a, b) => a + b, 0) / avgs.length).toFixed(1)) : null,
+        min: mins.length ? Math.min(...mins) : null,
+        max: maxs.length ? Math.max(...maxs) : null,
+        alerts,
+      },
+      days,
+      slots: rows,
+    });
   }
 
   // Dynamic slot routes

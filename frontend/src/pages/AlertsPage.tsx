@@ -25,7 +25,19 @@ import { errorMessage } from '../lib/errors';
 import { faNum } from '../lib/format';
 import { useLive } from '../lib/LiveContext';
 import { formatMuteEnd, idKey, isAlertActive, sameId } from '../lib/slotStatus';
-import { MOCK_ALERT_7D } from '../mocks/mockData';
+
+const TEHRAN_DAY_KEY = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Tehran',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const JALALI_SHORT_FMT = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+  timeZone: 'Asia/Tehran',
+  month: 'short',
+  day: 'numeric',
+});
 
 type StatusTab = 'ALL' | 'ACTIVE' | 'ACKNOWLEDGED' | 'RESOLVED';
 type SevFilter = 'ALL' | 'CRITICAL' | 'WARNING';
@@ -245,7 +257,34 @@ export function AlertsPage() {
     );
   }
 
-  const weekTotal = MOCK_ALERT_7D.reduce((sum, d) => sum + d.tier1 + d.tier23 + d.rocLos, 0);
+  const alert7d = useMemo(() => {
+    const days: { key: string; label: string; tier1: number; tier23: number; rocLos: number }[] = [];
+    const byKey = new Map<string, { key: string; label: string; tier1: number; tier23: number; rocLos: number }>();
+    const now = Date.now();
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const dt = new Date(now - offset * 86_400_000);
+      const key = TEHRAN_DAY_KEY.format(dt);
+      const bucket = { key, label: JALALI_SHORT_FMT.format(dt), tier1: 0, tier23: 0, rocLos: 0 };
+      days.push(bucket);
+      byKey.set(key, bucket);
+    }
+    alerts.forEach((a) => {
+      const dt = new Date(a.triggered_at);
+      if (Number.isNaN(dt.getTime())) return;
+      const bucket = byKey.get(TEHRAN_DAY_KEY.format(dt));
+      if (!bucket) return;
+      if (a.alert_type === 'VELOCITY_SPIKE' || a.alert_type === 'ROC_SPIKE' || a.alert_type === 'DEVICE_OFFLINE' || a.alert_type === 'LIVE_LOCKOUT') {
+        bucket.rocLos += 1;
+      } else if (a.escalated_tier2_at || a.escalated_tier3_at || a.status === 'ACTIVE_TIER_2' || a.status === 'ACTIVE_TIER_3') {
+        bucket.tier23 += 1;
+      } else {
+        bucket.tier1 += 1;
+      }
+    });
+    const total = days.reduce((sum, d) => sum + d.tier1 + d.tier23 + d.rocLos, 0);
+    const rangeLabel = days.length >= 2 ? `${days[0].label} تا ${days[days.length - 1].label}` : '';
+    return { days, total, rangeLabel };
+  }, [alerts]);
 
   return (
     <div className="al-wrap">
@@ -582,11 +621,11 @@ export function AlertsPage() {
         <article className="al-panel">
           <div>
             <div className="al-panel__head">
-              <h2>توزیع ۷ روزه ({faNum(weekTotal)} رخداد)</h2>
-              <span className="ps-hint">۲۷ آبان تا ۳ آذر</span>
+              <h2>توزیع ۷ روزه ({faNum(alert7d.total)} رخداد)</h2>
+              <span className="ps-hint">{alert7d.rangeLabel}</span>
             </div>
             <div style={{ marginTop: 10 }}>
-              <StackedBars days={MOCK_ALERT_7D} ariaLabel="توزیع ۷ روزه رخدادهای هشدار بر اساس سطح" />
+              <StackedBars days={alert7d.days} ariaLabel="توزیع ۷ روزه رخدادهای هشدار بر اساس سطح" />
             </div>
           </div>
         </article>

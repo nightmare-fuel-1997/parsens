@@ -9,6 +9,7 @@ import type {
   SensorSlot,
   SlotThreshold,
   TelemetryPoint,
+  TelemetryRange,
 } from '../api/types';
 import { usePermissions } from '../auth/permissions';
 import { ThresholdChart, type ChartPoint, type IndexRange } from '../components/charts/ThresholdChart';
@@ -34,7 +35,6 @@ import {
   sortTelemetryChronological,
 } from '../lib/slotStatus';
 import { ParsenseSocket } from '../lib/ws';
-import type { TelemetryRange } from '../mocks/mockData';
 import { ForbiddenPage } from './ForbiddenPage';
 import { NotFoundPage } from './NotFoundPage';
 
@@ -287,15 +287,17 @@ export function SlotDetailPage() {
       : [];
 
   const diag = slot.last_diag ?? {};
-  const rssi = typeof diag.rssi === 'number' ? diag.rssi : -67;
-  const csq = typeof diag.csq === 'number' ? diag.csq : 23;
-  const ramUsed = typeof diag.ram_used_kb === 'number' ? diag.ram_used_kb : 14.2;
-  const ramTotal = typeof diag.ram_total_kb === 'number' ? diag.ram_total_kb : 36.0;
-  const fw = typeof diag.fw === 'string' ? diag.fw : '1.8.4';
-  const cfgVer = typeof rocRes?.config_version === 'number' ? rocRes.config_version : Number(diag.config_version ?? 3);
-  const appliedVer = Number(diag.applied_config_version ?? cfgVer);
-  const offlineSince = typeof diag.lwt_offline_jalali === 'string' ? diag.lwt_offline_jalali : '20:56';
-  const offlineDuration = typeof diag.offline_duration_label === 'string' ? diag.offline_duration_label : '۱ ساعت و ۱۸ دقیقه';
+  const rssi = typeof diag.rssi === 'number' ? diag.rssi : null;
+  const csq = typeof diag.csq === 'number' ? diag.csq : null;
+  const ramUsed = typeof diag.ram_used_kb === 'number' ? diag.ram_used_kb : null;
+  const ramTotal = typeof diag.ram_total_kb === 'number' ? diag.ram_total_kb : null;
+  const fw = typeof diag.fw === 'string' ? diag.fw : null;
+  const cfgVer = typeof rocRes?.config_version === 'number' ? rocRes.config_version : (typeof diag.config_version === 'number' ? diag.config_version : null);
+  const appliedVer = typeof diag.applied_config_version === 'number' ? diag.applied_config_version : cfgVer;
+  const offlineSince = typeof diag.lwt_offline_jalali === 'string'
+    ? diag.lwt_offline_jalali
+    : (activeAlert?.alert_type === 'DEVICE_OFFLINE' ? activeAlert.jalali_triggered_at : null);
+  const offlineDuration = typeof diag.offline_duration_label === 'string' ? diag.offline_duration_label : null;
 
   const handleAck = async () => {
     if (!activeAlert || !perms.canAckAlert) return;
@@ -526,11 +528,11 @@ export function SlotDetailPage() {
           <div>
             <h2 className="sd-banner__headline">
               {isOffline ? (
-                `${offlineDuration} بدون ارتباط`
+                offlineDuration ? `${offlineDuration} بدون ارتباط` : 'دستگاه بدون ارتباط (آفلاین)'
               ) : isPending ? (
                 'جایگاه منتظر اتصال سخت‌افزار است'
-              ) : activeAlert?.alert_type === 'ROC_SPIKE' ? (
-                <Ltr>+1.4 °C/10s</Ltr>
+              ) : activeAlert?.alert_type === 'ROC_SPIKE' || activeAlert?.alert_type === 'VELOCITY_SPIKE' ? (
+                'جهش سریع نرخ تغییر فعال'
               ) : isFault ? (
                 'خطای سنسور دما گزارش شده است'
               ) : (
@@ -539,8 +541,8 @@ export function SlotDetailPage() {
             </h2>
             <p className="sd-banner__desc">
               {isOffline
-                ? `پایشگر اتصال هر ۶۰ ثانیه آنلاین بودن دستگاه را بررسی می‌کند؛ خط نمودار از لحظه ${offlineSince} قطع شده است و با مقدار مصنوعی پر نمی‌شود.`
-                : activeAlert?.alert_type === 'ROC_SPIKE'
+                ? `پایشگر اتصال هر ۶۰ ثانیه آنلاین بودن دستگاه را بررسی می‌کند؛${offlineSince ? ` آخرین قطع از ${offlineSince} ثبت شده و` : ''} با مقدار مصنوعی پر نمی‌شود.`
+                : activeAlert?.alert_type === 'ROC_SPIKE' || activeAlert?.alert_type === 'VELOCITY_SPIKE'
                   ? 'گارد تست ۵۵ تا ۶۰ ثانیه فعال و محافظت در برابر فلت‌شدن برای جلوگیری از هشدارهای کاذب برقرار است.'
                   : 'پایش هوشمند نرخ تغییر دمای لحظه‌ای فعال است تا نوسان ناگهانی پیش از عبور از سقف آستانه شناسایی شود.'}
             </p>
@@ -549,7 +551,7 @@ export function SlotDetailPage() {
           <div className="sd-banner__meta">
             {isOffline ? (
               <>
-                <span className="sd-chip-on-fill">قطع از ساعت <Ltr>{offlineSince}</Ltr></span>
+                {offlineSince ? <span className="sd-chip-on-fill">قطع از <Ltr>{offlineSince}</Ltr></span> : null}
                 <span className="sd-chip-on-fill">سطح ۱ · سطح ۲</span>
                 <span className="sd-chip-on-fill">بررسی خودکار هر ۶۰ ثانیه</span>
               </>
@@ -722,21 +724,21 @@ export function SlotDetailPage() {
                     <span className="sd-tline-dot" />
                     دریافت <Ltr>LWT OFFLINE</Ltr>
                   </span>
-                  <Ltr>{offlineSince}</Ltr>
+                  <Ltr>{offlineSince ?? '—'}</Ltr>
                 </div>
                 <div className="sd-tline-item">
                   <span className="sd-tline-item__l">
                     <span className="sd-tline-dot" />
                     ایجاد هشدار <Ltr>LOS · Tier 1</Ltr>
                   </span>
-                  <Ltr>21:01</Ltr>
+                  <Ltr>{activeAlert?.jalali_triggered_at ?? '—'}</Ltr>
                 </div>
                 <div className="sd-tline-item">
                   <span className="sd-tline-item__l">
                     <span className="sd-tline-dot sd-tline-dot--warn" />
                     ارتقا به <Ltr>Tier 2</Ltr> (دقیقه ۱۵)
                   </span>
-                  <Ltr>21:06</Ltr>
+                  <span>{activeAlert?.escalated_tier2_at ? formatJalaliClock(activeAlert.escalated_tier2_at) : 'در انتظار'}</span>
                 </div>
                 <div className="sd-tline-item">
                   <span className="sd-tline-item__l">
@@ -837,10 +839,10 @@ export function SlotDetailPage() {
                 <div className="sd-diag-meter" style={{ marginTop: 10 }}>
                   <div className="sd-diag-meter__top">
                     <span>آخرین سیگنال پیش از قطع</span>
-                    <Ltr>RSSI {rssi} dBm · CSQ {csq}/31</Ltr>
+                    <Ltr>{rssi !== null && csq !== null ? `RSSI ${rssi} dBm · CSQ ${csq}/31` : 'ثبت نشده'}</Ltr>
                   </div>
                   <div className="sd-bar">
-                    <div className="sd-bar__fill sd-bar__fill--warn" style={{ width: `${Math.min(100, Math.round((csq / 31) * 100))}%` }} />
+                    <div className="sd-bar__fill sd-bar__fill--warn" style={{ width: `${csq !== null ? Math.min(100, Math.round((csq / 31) * 100)) : 0}%` }} />
                   </div>
                 </div>
               </div>
@@ -861,8 +863,7 @@ export function SlotDetailPage() {
                 <div className="sd-notice-lock">
                   <Icon name="info" size="sm" />
                   <span>
-                    دستور عیب‌یابی فقط به دستگاه آنلاین تحویل می‌شود؛ این سنسورپک از ساعت{' '}
-                    <Ltr>{offlineSince}</Ltr> آفلاین است.
+                    دستور عیب‌یابی فقط به دستگاه آنلاین تحویل می‌شود{offlineSince ? <>؛ این سنسورپک از <Ltr>{offlineSince}</Ltr> آفلاین است</> : '.'}
                   </span>
                 </div>
               </div>
@@ -873,7 +874,7 @@ export function SlotDetailPage() {
                 <div className="sd-panel__head">
                   <h2>عیب‌یابی سخت‌افزار</h2>
                   <Pill tone="accent">
-                    نسخه {faNum(appliedVer)} از {faNum(cfgVer)} همگام
+                    {appliedVer !== null && cfgVer !== null ? `نسخه ${faNum(appliedVer)} از ${faNum(cfgVer)} همگام` : 'در انتظار همگام‌سازی'}
                   </Pill>
                 </div>
 
@@ -881,27 +882,27 @@ export function SlotDetailPage() {
                   <div className="sd-diag-meter">
                     <div className="sd-diag-meter__top">
                       <span>سیگنال مودم</span>
-                      <Ltr>RSSI {rssi} dBm | CSQ {csq}/31</Ltr>
+                      <Ltr>{rssi !== null && csq !== null ? `RSSI ${rssi} dBm | CSQ ${csq}/31` : 'ثبت نشده'}</Ltr>
                     </div>
                     <div className="sd-bar">
-                      <div className="sd-bar__fill" style={{ width: `${Math.min(100, Math.round((csq / 31) * 100))}%` }} />
+                      <div className="sd-bar__fill" style={{ width: `${csq !== null ? Math.min(100, Math.round((csq / 31) * 100)) : 0}%` }} />
                     </div>
                   </div>
 
                   <div className="sd-diag-meter">
                     <div className="sd-diag-meter__top">
                       <span>حافظه آزاد دستگاه</span>
-                      <Ltr>{formatValue(ramUsed, 1)} / {formatValue(ramTotal, 1)} KB</Ltr>
+                      <Ltr>{ramUsed !== null && ramTotal !== null ? `${formatValue(ramUsed, 1)} / ${formatValue(ramTotal, 1)} KB` : 'ثبت نشده'}</Ltr>
                     </div>
                     <div className="sd-bar">
-                      <div className="sd-bar__fill" style={{ width: `${Math.min(100, Math.round((ramUsed / ramTotal) * 100))}%` }} />
+                      <div className="sd-bar__fill" style={{ width: `${ramUsed !== null && ramTotal ? Math.min(100, Math.round((ramUsed / ramTotal) * 100)) : 0}%` }} />
                     </div>
                   </div>
 
                   <div className="sd-kv">
                     <span className="sd-kv__k">نرم‌افزار و ساعت دستگاه</span>
                     <span className="sd-kv__v">
-                      نسخه <Ltr>{fw}</Ltr> · ساعت همگام
+                      {fw ? <>نسخه <Ltr>{fw}</Ltr> · ساعت همگام</> : 'ثبت نشده'}
                     </span>
                   </div>
                 </div>
@@ -950,13 +951,15 @@ export function SlotDetailPage() {
               <div className="sd-kv">
                 <span className="sd-kv__k">آخرین پیکربندی اعمال‌شده</span>
                 <span className="sd-kv__v">
-                  نسخه {faNum(appliedVer)} از {faNum(cfgVer)}
+                  {appliedVer !== null && cfgVer !== null
+                    ? `نسخه ${faNum(appliedVer)} از ${faNum(cfgVer)}`
+                    : 'در انتظار همگام‌سازی'}
                 </span>
               </div>
               <div className="sd-kv">
                 <span className="sd-kv__k">آخرین نسخه نرم‌افزار</span>
                 <span className="sd-kv__v">
-                  <Ltr>{fw}</Ltr>
+                  {fw ? <Ltr>{fw}</Ltr> : 'ثبت نشده'}
                 </span>
               </div>
             </div>

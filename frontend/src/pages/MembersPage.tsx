@@ -116,7 +116,7 @@ export function MembersPage() {
   const [orgWide, setOrgWide] = useState(true);
   const [draftGroups, setDraftGroups] = useState<Set<string>>(() => new Set());
   const [draftSlots, setDraftSlots] = useState<Set<string>>(() => new Set());
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set(['grp-karaj-pharma']));
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
 
   const [saving, setSaving] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);

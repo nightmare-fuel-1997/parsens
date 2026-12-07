@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import type { RecentExportItem, SensorGroup, SensorSlot, SlotReportRow } from '../api/types';
+import type {
+  RecentExportItem,
+  ReportMetric,
+  ReportPreset,
+  ReportSummaryResponse,
+  SensorGroup,
+  SensorSlot,
+  SlotReportRow,
+} from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { useSupportSession } from '../auth/SupportSessionContext';
 import { DailyRangeChart } from '../components/charts/DailyRangeChart';
@@ -13,18 +21,16 @@ import { api, apiDownload } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { faNum, formatValue } from '../lib/format';
 import { idKey, sameId } from '../lib/slotStatus';
-import {
-  getDailyRangeForReport,
-  getSlotReportRows,
-  MOCK_RECENT_EXPORTS,
-  REPORT_PRESET_RANGES,
-  type ReportMetric,
-  type ReportPreset,
-} from '../mocks/mockData';
 
 type Granularity = 'daily' | 'hourly' | 'raw';
 type ExportFormat = 'xlsx' | 'csv';
 type ExportColKey = 'jalali' | 'tehran' | 'utc' | 'alerts' | 'drift';
+
+const REPORT_PRESET_LABELS: Record<ReportPreset, string> = {
+  today: 'امروز',
+  '7d': '۷ روز اخیر',
+  '30d': '۳۰ روز اخیر',
+};
 
 const EXPORT_COLUMN_OPTIONS: { key: ExportColKey; label: string; defaultOn: boolean }[] = [
   { key: 'jalali', label: 'تاریخ شمسی (جلالی)', defaultOn: true },
@@ -40,12 +46,14 @@ export function ReportsPage() {
   const { push } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [summaryLoading, setSummaryLoading] = useState(false);
   const [groups, setGroups] = useState<SensorGroup[]>([]);
   const [slots, setSlots] = useState<SensorSlot[]>([]);
   const [preset, setPreset] = useState<ReportPreset>('7d');
-  const [scope, setScope] = useState<string>('grp-sari-station');
+  const [scope, setScope] = useState<string>('all');
   const [metric, setMetric] = useState<ReportMetric>('temp');
   const [granularity, setGranularity] = useState<Granularity>('daily');
+  const [summary, setSummary] = useState<ReportSummaryResponse | null>(null);
 
   const [exportFmt, setExportFmt] = useState<ExportFormat>('xlsx');
   const [cols, setCols] = useState<Record<ExportColKey, boolean>>({
@@ -56,7 +64,7 @@ export function ReportsPage() {
     drift: false,
   });
   const [exportBusy, setExportBusy] = useState(false);
-  const [recentExports, setRecentExports] = useState<RecentExportItem[]>(MOCK_RECENT_EXPORTS);
+  const [recentExports, setRecentExports] = useState<RecentExportItem[]>([]);
 
   const orgName = session?.orgName ?? user?.org_name ?? 'سازمان پارسنس';
 
@@ -73,7 +81,7 @@ export function ReportsPage() {
     setScope((prev) => {
       if (prev === 'all') return prev;
       if (gList.some((g) => sameId(g.id, prev)) || sList.some((s) => sameId(s.id, prev))) return prev;
-      return idKey(gList[1]?.id ?? gList[0]?.id) || 'all';
+      return 'all';
     });
   }, []);
 
@@ -86,40 +94,45 @@ export function ReportsPage() {
     return () => ac.abort();
   }, [loadMeta]);
 
+  const isGroupScope = useMemo(() => groups.some((g) => sameId(g.id, scope)), [groups, scope]);
+
   const scopedSlots = useMemo(() => {
     if (scope === 'all') return slots;
-    if (groups.some((g) => sameId(g.id, scope))) return slots.filter((s) => sameId(s.group_id, scope));
+    if (isGroupScope) return slots.filter((s) => sameId(s.group_id, scope));
     return slots.filter((s) => sameId(s.id, scope));
-  }, [slots, groups, scope]);
+  }, [slots, isGroupScope, scope]);
 
-  // Trigger aggregates request cleanly for backend verification when a concrete slot is in scope
-  const primarySlotId = scopedSlots[0]?.id ?? slots[0]?.id;
   useEffect(() => {
-    if (!primarySlotId) return;
     const ac = new AbortController();
-    api(`/slots/${primarySlotId}/telemetry/aggregates/?metric=${metric}`, { signal: ac.signal }).catch(() => {});
+    const params = new URLSearchParams({
+      preset,
+      metric,
+      granularity,
+    });
+    if (scope !== 'all') {
+      if (isGroupScope) params.set('group_id', scope);
+      else params.set('slot_id', scope);
+    }
+    setSummaryLoading(true);
+    api<ReportSummaryResponse>(`/telemetry/report-summary/?${params.toString()}`, { signal: ac.signal })
+      .then((res) => {
+        if (!ac.signal.aborted) setSummary(res);
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setSummary(null);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setSummaryLoading(false);
+      });
     return () => ac.abort();
-  }, [primarySlotId, metric]);
+  }, [preset, metric, granularity, scope, isGroupScope]);
 
   const unit = metric === 'humidity' ? '%' : metric === 'pressure' ? 'hPa' : '°C';
   const metricTitle = metric === 'humidity' ? 'رطوبت نسبی' : metric === 'pressure' ? 'فشار محیط' : 'دما';
-  const spanLabel = REPORT_PRESET_RANGES[preset].spanLabel;
-
-  const dailyDays = useMemo(() => getDailyRangeForReport(metric, preset, scope), [metric, preset, scope]);
-  const slotRows = useMemo(() => getSlotReportRows(scopedSlots, metric, preset), [scopedSlots, metric, preset]);
-
-  const summaryKpis = useMemo(() => {
-    const avgs = dailyDays.map((d) => d.avg).filter((v): v is number => v !== null);
-    const mins = dailyDays.map((d) => d.min).filter((v): v is number => v !== null);
-    const maxs = dailyDays.map((d) => d.max).filter((v): v is number => v !== null);
-    const totalAlerts = dailyDays.reduce((s, d) => s + (d.alerts ?? 0), 0);
-    return {
-      avg: avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null,
-      min: mins.length ? Math.min(...mins) : null,
-      max: maxs.length ? Math.max(...maxs) : null,
-      alerts: totalAlerts,
-    };
-  }, [dailyDays]);
+  const spanLabel = summary?.span_label ?? REPORT_PRESET_LABELS[preset];
+  const dailyDays = summary?.days ?? [];
+  const slotRows = summary?.slots ?? [];
+  const summaryKpis = summary?.kpis ?? { avg: null, min: null, max: null, alerts: 0 };
 
   const toggleCol = (key: ExportColKey) => {
     setCols((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -131,18 +144,22 @@ export function ReportsPage() {
     setExportBusy(true);
     try {
       const ext = exportFmt === 'xlsx' ? 'xlsx' : 'csv';
+      const fallbackStart = new Date(
+        Date.now() - (preset === 'today' ? 1 : preset === '7d' ? 7 : 30) * 86_400_000,
+      ).toISOString();
+      const startIso = encodeURIComponent(summary?.start_iso ?? fallbackStart);
       await apiDownload(
-        `/slots/${targetSlot.id}/telemetry/export/?export_format=${exportFmt}&range=${preset}`,
-        `parsense-report-${targetSlot.code}-${preset}.${ext}`,
+        `/slots/${targetSlot.id}/telemetry/export/?export_format=${exportFmt}&start=${startIso}`,
+        `parsense-report-${targetSlot.code ?? targetSlot.id}-${preset}.${ext}`,
       );
-      const grp = groups.find((g) => g.id === scope);
+      const grp = groups.find((g) => sameId(g.id, scope));
       const scopeName = grp ? grp.name : targetSlot.name;
       setRecentExports((prev) => [
         {
           id: `exp-${Date.now()}`,
           format: exportFmt.toUpperCase() as 'XLSX' | 'CSV',
           scope_label: `${scopeName} · اکنون`,
-          created_jalali: 'امروز',
+          created_jalali: 'اکنون',
         },
         ...prev.slice(0, 4),
       ]);
@@ -319,7 +336,7 @@ export function ReportsPage() {
 
         <div className="rp-presets" role="group" aria-label="بازه‌های سریع شمسی">
           <span className="ps-hint" style={{ marginInlineEnd: 4 }}>بازه‌های سریع:</span>
-          {(Object.keys(REPORT_PRESET_RANGES) as ReportPreset[]).map((key) => (
+          {(Object.keys(REPORT_PRESET_LABELS) as ReportPreset[]).map((key) => (
             <button
               key={key}
               type="button"
@@ -327,7 +344,7 @@ export function ReportsPage() {
               className={['rp-preset-btn', preset === key ? 'is-active' : ''].filter(Boolean).join(' ')}
               onClick={() => setPreset(key)}
             >
-              {REPORT_PRESET_RANGES[key].label}
+              {REPORT_PRESET_LABELS[key]}
             </button>
           ))}
         </div>
@@ -372,10 +389,15 @@ export function ReportsPage() {
 
             <DailyRangeChart
               days={dailyDays}
-              threshold={metric === 'temp' ? { value: 28, label: 'آستانه هشدار' } : undefined}
+              threshold={
+                summary?.threshold_value !== null && summary?.threshold_value !== undefined
+                  ? { value: summary.threshold_value, label: 'آستانه هشدار' }
+                  : undefined
+              }
               unit={unit}
-              ariaLabel={`میانگین و بازه ${metricTitle} در ${REPORT_PRESET_RANGES[preset].label}`}
+              ariaLabel={`میانگین و بازه ${metricTitle} در ${REPORT_PRESET_LABELS[preset]}`}
             />
+            {summaryLoading ? <span className="ps-hint">در حال به‌روزرسانی داده‌ها…</span> : null}
           </section>
 
           {/* Slot Summary Table */}
@@ -504,12 +526,16 @@ export function ReportsPage() {
             </div>
 
             <div className="rp-exports">
-              {recentExports.map((exp) => (
-                <div key={exp.id} className="rp-export-row">
-                  <Ltr>{exp.format}</Ltr>
-                  <span>{exp.scope_label}</span>
-                </div>
-              ))}
+              {recentExports.length === 0 ? (
+                <span className="ps-hint">هنوز خروجی در این نشست دریافت نشده است.</span>
+              ) : (
+                recentExports.map((exp) => (
+                  <div key={exp.id} className="rp-export-row">
+                    <Ltr>{exp.format}</Ltr>
+                    <span>{exp.scope_label}</span>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         </aside>

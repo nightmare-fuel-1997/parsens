@@ -241,16 +241,52 @@ export interface MetricHourlyAggregate {
 }
 
 export interface SlotReportRow {
-  slot_id: string;
+  slot_id: string | number;
   slot_name: string;
-  slot_code: string;
-  group_id: string | null;
+  slot_code: string | null;
+  group_id: string | number | null;
   avg: number | null;
   min: number | null;
   max: number | null;
   out_of_range_min: number;
   alert_count: number;
   completeness_pct: number;
+}
+
+export type TelemetryRange = '1h' | '24h' | '7d' | '180d';
+export type ReportPreset = 'today' | '7d' | '30d';
+export type ReportMetric = 'temp' | 'humidity' | 'pressure';
+
+export interface SlotsTelemetrySummaryResponse {
+  items: Record<
+    string,
+    {
+      latest: TelemetryPoint | null;
+      series: TelemetryPoint[];
+    }
+  >;
+}
+
+export interface ReportSummaryDay {
+  label: string;
+  min: number | null;
+  avg: number | null;
+  max: number | null;
+  alerts: number;
+}
+
+export interface ReportSummaryResponse {
+  span_label: string;
+  start_iso: string;
+  threshold_value: number | null;
+  kpis: {
+    avg: number | null;
+    min: number | null;
+    max: number | null;
+    alerts: number;
+  };
+  days: ReportSummaryDay[];
+  slots: SlotReportRow[];
 }
 
 export interface RecentExportItem {

@@ -6,6 +6,7 @@ import type {
   MaintenanceMute,
   SensorGroup,
   SensorSlot,
+  SlotsTelemetrySummaryResponse,
   SlotThreshold,
   TelemetryPoint,
 } from '../api/types';
@@ -146,12 +147,13 @@ export function DashboardPage() {
   }, [devState, wsStatus, simulateDisconnect]);
 
   const loadFleet = useCallback(async (signal?: AbortSignal) => {
-    const [gRes, sRes, aRes, mRes, rRes] = await Promise.allSettled([
+    const [gRes, sRes, aRes, mRes, rRes, sumRes] = await Promise.allSettled([
       api<SensorGroup[]>('/groups/', { signal }),
       api<SensorSlot[]>('/slots/', { signal }),
       api<AlertItem[]>('/alerts/?status=active', { signal }),
       api<MaintenanceMute[]>('/mutes/', { signal }),
       api<InstallationRequest[]>('/provisioning/requests/?status=pending', { signal }),
+      api<SlotsTelemetrySummaryResponse>('/slots/telemetry/summary/?limit=24', { signal }),
     ]);
     if (signal?.aborted) return;
 
@@ -160,6 +162,7 @@ export function DashboardPage() {
     const nextAlerts = aRes.status === 'fulfilled' && Array.isArray(aRes.value) ? aRes.value : [];
     const nextMutes = mRes.status === 'fulfilled' && Array.isArray(mRes.value) ? mRes.value : [];
     const nextRequests = rRes.status === 'fulfilled' && Array.isArray(rRes.value) ? rRes.value : [];
+    const summaryItems = sumRes.status === 'fulfilled' && sumRes.value?.items ? sumRes.value.items : {};
 
     setGroups(nextGroups);
     setSlots(nextSlots);
@@ -167,39 +170,13 @@ export function DashboardPage() {
     setMutes(nextMutes);
     setRequests(nextRequests);
 
-    const activeSlotIds = nextSlots
-      .filter((s) => !isSlotPending(s.provisioning_status))
-      .map((s) => idKey(s.id));
-    const latestResults = await Promise.allSettled(
-      activeSlotIds.map(async (id) => ({
-        id,
-        point: await api<TelemetryPoint>(`/slots/${id}/telemetry/latest/`, { signal }),
-      })),
-    );
-    if (signal?.aborted) return;
-
     const nextLatest: Record<string, TelemetryPoint> = {};
-    latestResults.forEach((res) => {
-      if (res.status === 'fulfilled' && res.value.point) {
-        nextLatest[res.value.id] = res.value.point;
-      }
+    const nextSeries: Record<string, TelemetryPoint[]> = {};
+    Object.entries(summaryItems).forEach(([slotId, entry]) => {
+      if (entry?.latest) nextLatest[slotId] = entry.latest;
+      if (Array.isArray(entry?.series)) nextSeries[slotId] = sortTelemetryChronological(entry.series);
     });
     setLatestMap(nextLatest);
-
-    // Fetch compact sparkline series for each active slot in background
-    const seriesResults = await Promise.allSettled(
-      activeSlotIds.map(async (id) => ({
-        id,
-        points: await api<TelemetryPoint[]>(`/slots/${id}/telemetry/?limit=24`, { signal }),
-      })),
-    );
-    if (signal?.aborted) return;
-    const nextSeries: Record<string, TelemetryPoint[]> = {};
-    seriesResults.forEach((res) => {
-      if (res.status === 'fulfilled' && Array.isArray(res.value.points)) {
-        nextSeries[res.value.id] = sortTelemetryChronological(res.value.points);
-      }
-    });
     setSeriesMap(nextSeries);
 
     // Default hero selection prioritizes active critical alert slot

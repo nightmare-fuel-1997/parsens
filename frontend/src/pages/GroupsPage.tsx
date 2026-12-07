@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import type { AlertItem, SensorGroup, SensorSlot, TelemetryPoint, ThresholdProfile } from '../api/types';
+import type {
+  AlertItem,
+  SensorGroup,
+  SensorSlot,
+  SlotsTelemetrySummaryResponse,
+  SlotThreshold,
+  TelemetryPoint,
+  ThresholdProfile,
+} from '../api/types';
 import { usePermissions } from '../auth/permissions';
 import { GroupModal, ReplaceUnitModal, SlotModal } from '../components/groups/GroupModals';
 import { Button } from '../components/ui/Button';
@@ -71,10 +79,24 @@ function buildGroupSegments(slots: SensorSlot[], alerts: AlertItem[]): RailSegme
   ];
 }
 
-function profileForSlot(slot: SensorSlot, profiles: ThresholdProfile[]): ThresholdProfile | undefined {
-  if (sameId(slot.group_id, 'grp-karaj-pharma')) return profiles.find((p) => sameId(p.id, 'prof-pharma')) ?? profiles[1];
-  if (slot.name.includes('انجماد')) return profiles.find((p) => sameId(p.id, 'prof-freezer')) ?? profiles[0];
-  return profiles.find((p) => sameId(p.id, 'prof-engine')) ?? profiles[2] ?? profiles[0];
+function resolveSlotProfile(
+  slot: SensorSlot,
+  profiles: ThresholdProfile[],
+  thresholds: SlotThreshold[],
+): { name: string; summary: string } {
+  const slotThresholds = thresholds.filter((t) => sameId(t.slot_id, slot.id) && t.is_enabled);
+  const tempRule = slotThresholds.find((t) => t.metric_code === 'temp') ?? slotThresholds[0];
+  const matchedProfile = tempRule?.profile_id
+    ? profiles.find((p) => sameId(p.id, tempRule.profile_id))
+    : undefined;
+  const summary =
+    tempRule && (tempRule.min_value !== null || tempRule.max_value !== null)
+      ? `${tempRule.min_value ?? '—'} تا ${tempRule.max_value ?? '—'}${tempRule.metric_code === 'temp' ? ' °C' : ''}`
+      : matchedProfile?.summary ?? 'تنظیم‌نشده';
+  return {
+    name: matchedProfile?.name ?? (tempRule ? 'سفارشی' : 'بدون آستانه'),
+    summary,
+  };
 }
 
 export function GroupsPage() {
@@ -87,6 +109,7 @@ export function GroupsPage() {
   const [slots, setSlots] = useState<SensorSlot[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [profiles, setProfiles] = useState<ThresholdProfile[]>([]);
+  const [thresholds, setThresholds] = useState<SlotThreshold[]>([]);
   const [latestMap, setLatestMap] = useState<Record<string, TelemetryPoint>>({});
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
@@ -100,11 +123,13 @@ export function GroupsPage() {
   const [replaceSlotId, setReplaceSlotId] = useState('');
 
   const loadAll = useCallback(async (signal?: AbortSignal) => {
-    const [gRes, sRes, aRes, pRes] = await Promise.allSettled([
+    const [gRes, sRes, aRes, pRes, tRes, sumRes] = await Promise.allSettled([
       api<SensorGroup[]>('/groups/', { signal }),
       api<SensorSlot[]>('/slots/', { signal }),
       api<AlertItem[]>('/alerts/?status=active', { signal }),
       api<ThresholdProfile[]>('/threshold-profiles/', { signal }),
+      api<SlotThreshold[]>('/thresholds/', { signal }),
+      api<SlotsTelemetrySummaryResponse>('/slots/telemetry/summary/?limit=0', { signal }),
     ]);
     if (signal?.aborted) return;
 
@@ -112,21 +137,17 @@ export function GroupsPage() {
     const nextSlots = sRes.status === 'fulfilled' && Array.isArray(sRes.value) ? sRes.value : [];
     if (aRes.status === 'fulfilled' && Array.isArray(aRes.value)) setAlerts(aRes.value);
     if (pRes.status === 'fulfilled' && Array.isArray(pRes.value)) setProfiles(pRes.value);
+    if (tRes.status === 'fulfilled' && Array.isArray(tRes.value)) setThresholds(tRes.value);
     setGroups(nextGroups);
     setSlots(nextSlots);
     setSelectedGroupId((prev) => prev || idKey(nextGroups[0]?.id) || '__ungrouped__');
 
-    const activeIds = nextSlots
-      .filter((s) => !isSlotPending(s.provisioning_status))
-      .map((s) => idKey(s.id));
-    const pts = await Promise.allSettled(
-      activeIds.map(async (id) => ({ id, point: await api<TelemetryPoint>(`/slots/${id}/telemetry/latest/`, { signal }) })),
-    );
-    if (signal?.aborted) return;
     const map: Record<string, TelemetryPoint> = {};
-    pts.forEach((r) => {
-      if (r.status === 'fulfilled' && r.value.point) map[r.value.id] = r.value.point;
-    });
+    if (sumRes.status === 'fulfilled' && sumRes.value?.items) {
+      Object.entries(sumRes.value.items).forEach(([id, entry]) => {
+        if (entry?.latest) map[id] = entry.latest;
+      });
+    }
     setLatestMap(map);
   }, []);
 
@@ -249,12 +270,12 @@ export function GroupsPage() {
       key: 'profile',
       header: 'پروفیل آستانه',
       render: (slot) => {
-        const prof = profileForSlot(slot, profiles);
+        const prof = resolveSlotProfile(slot, profiles, thresholds);
         return (
           <div className="gp-cell-stack">
-            <span>{prof?.name ?? 'استاندارد'}</span>
+            <span>{prof.name}</span>
             <span className="ps-hint">
-              <Ltr>{prof?.summary ?? '10.0–28.0 °C'}</Ltr>
+              <Ltr>{prof.summary}</Ltr>
             </span>
           </div>
         );
@@ -534,7 +555,7 @@ export function GroupsPage() {
             renderMobileCard={(slot) => {
               const sKey = idKey(slot.id);
               const meta = slotStatusMeta(slot, alertBySlot.get(sKey));
-              const prof = profileForSlot(slot, profiles);
+              const prof = resolveSlotProfile(slot, profiles, thresholds);
               const pt = latestMap[sKey];
               return (
                 <article className="gp-mcard">
@@ -619,18 +640,24 @@ export function GroupsPage() {
             </Link>
           </div>
           <div className="gp-profiles">
-            {profiles.map((prof, idx) => (
-              <div
-                key={prof.id}
-                className={['gp-prof-card', idx === 2 ? 'gp-prof-card--active' : ''].filter(Boolean).join(' ')}
-              >
-                <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-strong)' }}>{prof.name}</div>
-                <div style={{ fontWeight: 800, fontSize: '15px', color: 'var(--text-strong)' }}>
-                  <Ltr>{prof.summary ?? ''}</Ltr>
+            {profiles.map((prof) => {
+              const stageSlotIds = new Set(stageSlots.map((s) => idKey(s.id)));
+              const usedInStage = thresholds.some(
+                (t) => t.is_enabled && stageSlotIds.has(idKey(t.slot_id)) && sameId(t.profile_id, prof.id),
+              );
+              return (
+                <div
+                  key={prof.id}
+                  className={['gp-prof-card', usedInStage ? 'gp-prof-card--active' : ''].filter(Boolean).join(' ')}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-strong)' }}>{prof.name}</div>
+                  <div style={{ fontWeight: 800, fontSize: '15px', color: 'var(--text-strong)' }}>
+                    <Ltr>{prof.summary ?? ''}</Ltr>
+                  </div>
+                  <div className="ps-hint">{prof.description ?? ''}</div>
                 </div>
-                <div className="ps-hint">{prof.description ?? ''}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </article>
 

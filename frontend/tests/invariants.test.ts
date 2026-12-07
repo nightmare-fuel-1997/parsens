@@ -51,6 +51,21 @@ test('ThresholdChart splits SVG segments on null values instead of interpolating
   assert.match(chart, /flush\(\)/);
 });
 
+test('Pages and components never import mockData fixtures', () => {
+  const checkedDirs = [path.join(SRC, 'pages'), path.join(SRC, 'components')];
+  for (const dir of checkedDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of walk(dir)) {
+      const content = fs.readFileSync(file, 'utf8');
+      assert.equal(
+        /mocks\/mockData/.test(content),
+        false,
+        `Found runtime/mockData import in ${path.relative(ROOT, file)}`,
+      );
+    }
+  }
+});
+
 test('Production build bundle excludes mock API handler when dist exists', () => {
   if (!fs.existsSync(DIST)) return;
   const assets = fs.readdirSync(path.join(DIST, 'assets')).filter((f) => f.endsWith('.js'));
@@ -61,6 +76,11 @@ test('Production build bundle excludes mock API handler when dist exists', () =>
       bundle.includes('mock API enabled'),
       false,
       `Mock API code leaked into production bundle ${jsFile}`,
+    );
+    assert.equal(
+      bundle.includes('LATEST_SEEDS'),
+      false,
+      `Mock fixture data leaked into production bundle ${jsFile}`,
     );
   }
 });

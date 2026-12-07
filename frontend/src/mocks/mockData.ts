@@ -16,6 +16,8 @@ import type {
   PlatformOrgItem,
   RecentExportItem,
   ReconciliationSummary,
+  ReportMetric,
+  ReportPreset,
   RoleScopeItem,
   SensorGroup,
   SensorSlot,
@@ -23,6 +25,7 @@ import type {
   SlotThreshold,
   SupportSessionRecord,
   TelemetryPoint,
+  TelemetryRange,
   ThresholdProfile,
 } from '../api/types';
 import type { DailyRangePoint } from '../components/charts/DailyRangeChart';
@@ -441,7 +444,7 @@ const SERIES_PATTERNS: Record<string, (number | null)[]> = {
   ],
 };
 
-export type TelemetryRange = '1h' | '24h' | '7d' | '180d';
+export type { TelemetryRange, ReportMetric, ReportPreset };
 
 function buildSeries(slot: SensorSlot, range: TelemetryRange = '24h'): TelemetryPoint[] {
   const seed = LATEST_SEEDS[slot.id];
@@ -1134,10 +1137,7 @@ export const MOCK_ALERT_7D = [
   { label: '۳ آذر', tier1: 1, tier23: 1, rocLos: 2 },
 ];
 
-export type ReportPreset = 'today' | '7d' | '30d' | 'aban' | '180d';
-export type ReportMetric = 'temp' | 'humidity' | 'pressure';
-
-export const REPORT_PRESET_RANGES: Record<ReportPreset, { label: string; spanLabel: string }> = {
+export const REPORT_PRESET_RANGES: Record<string, { label: string; spanLabel: string }> = {
   today: { label: 'امروز', spanLabel: '۶ آذر ۱۴۰۵ (۰۰:۰۰ تا اکنون)' },
   '7d': { label: '۷ روز اخیر', spanLabel: '۲۷ آبان ۱۴۰۵ تا ۳ آذر ۱۴۰۵' },
   '30d': { label: '۳۰ روز اخیر', spanLabel: '۴ آبان ۱۴۰۵ تا ۳ آذر ۱۴۰۵' },
@@ -1157,18 +1157,18 @@ const DAILY_TEMP_7D: DailyRangePoint[] = [
 
 export function getDailyRangeForReport(
   metric: ReportMetric,
-  preset: ReportPreset,
+  preset: string,
   scopeId: string,
 ): DailyRangePoint[] {
   const shift = scopeId === 'grp-tehran-cold' ? -4.2 : scopeId === 'grp-karaj-pharma' ? -8.5 : 0;
-  const presetLabels: Record<ReportPreset, string[]> = {
+  const presetLabels: Record<string, string[]> = {
     today: ['۰۰:۰۰', '۰۴:۰۰', '۰۸:۰۰', '۱۲:۰۰', '۱۶:۰۰', '۲۰:۰۰', '۲۳:۰۰'],
     '7d': DAILY_TEMP_7D.map((d) => d.label),
     '30d': ['۵ آبان', '۱۰ آبان', '۱۵ آبان', '۲۰ آبان', '۲۵ آبان', '۳۰ آبان', '۳ آذر'],
     aban: ['۱ آبان', '۵ آبان', '۱۰ آبان', '۱۵ آبان', '۲۰ آبان', '۲۵ آبان', '۳۰ آبان'],
     '180d': ['خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر'],
   };
-  const labels = presetLabels[preset];
+  const labels = presetLabels[preset] ?? presetLabels['7d'];
 
   return DAILY_TEMP_7D.map((base, i) => {
     if (metric === 'humidity') {
@@ -1202,7 +1202,7 @@ export function getDailyRangeForReport(
 export function getSlotReportRows(
   slots: SensorSlot[],
   metric: ReportMetric,
-  preset: ReportPreset,
+  preset: string,
 ): SlotReportRow[] {
   const factor = preset === 'today' ? 0.25 : preset === '7d' ? 1 : 2.5;
   return slots
