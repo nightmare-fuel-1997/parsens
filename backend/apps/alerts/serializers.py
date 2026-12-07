@@ -119,7 +119,7 @@ class ThresholdProfileCreateSerializer(serializers.Serializer):
 
     def validate_rules(self, value: dict) -> dict:
         if not value:
-            raise serializers.ValidationError("At least one metric rule is required.")
+            return {}
         cleaned_rules: dict[str, dict] = {}
         for metric_code, raw_rule in value.items():
             if metric_code not in ALERT_METRIC_CODES:

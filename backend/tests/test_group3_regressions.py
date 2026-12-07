@@ -14,8 +14,10 @@ from apps.alerts.services.sweeps import run_escalation_sweep
 from apps.alerts.services.thresholds import refresh_slot_threshold_cache
 from apps.alerts.services.velocity import evaluate_velocity_for_metrics
 from apps.devices.models import SensorGroup, SensorSlot
-from apps.telemetry.consumers import ingest_stream_entries
-from tests.conftest import auth_headers_for
+from apps.telemetry.consumers import drain_realtime_stream, ingest_stream_entries
+from apps.telemetry.models import SensorTelemetry
+from parsense.subscriber.dlq import DLQ_STREAM
+from tests.conftest import InMemoryRedis, auth_headers_for
 
 
 @pytest.mark.django_db
@@ -222,3 +224,61 @@ def test_batch_summary_and_report_summary_endpoints(api_client, org_factory, use
     assert rep["kpis"]["min"] == 4.5 and rep["kpis"]["max"] == 5.5
     assert len(rep["days"]) == 7
     assert len(rep["slots"]) == 1
+
+
+@pytest.mark.django_db
+def test_consumer_integrity_fallback_dlq_and_drain_reclaim(org_factory):
+    org = org_factory("Consumer Fallback Org")
+    slot = SensorSlot.objects.create(org=org, name="Consumer Bay", provisioning_status="PROVISIONED")
+    base_ts = int(timezone.now().timestamp())
+
+    class _ReclaimRedis(InMemoryRedis):
+        def __init__(self):
+            super().__init__()
+            self._drained_once = False
+
+        def xpending_range(self, stream, group, min="-", max="+", count=100):
+            return [{"message_id": "1-0", "times_delivered": 5}]
+
+        def xrange(self, stream, min="-", max="+", count=None):
+            return [("1-0", {"org_id": str(org.org_id), "slot_id": "bad"})]
+
+        def xautoclaim(self, stream, group, consumer, min_idle_time=60000, start_id="0-0", count=100):
+            if self._drained_once:
+                return ("0-0", [])
+            self._drained_once = True
+            return (
+                "0-0",
+                [
+                    (
+                        "2-0",
+                        {
+                            "org_id": str(org.org_id),
+                            "slot_id": str(slot.id),
+                            "unit_id": "U-REC",
+                            "ts": str(base_ts),
+                            "m": '{"temp": 21.5}',
+                            "err": "[]",
+                        },
+                    )
+                ],
+            )
+
+        def xreadgroup(self, group, consumer, streams, count=100, block=0):
+            return []
+
+    r = _ReclaimRedis()
+    # Trigger per-row IntegrityError fallback (slot 99999999 violates FK; valid row persists)
+    res_mixed = ingest_stream_entries(
+        [
+            ("10-0", {"org_id": str(org.org_id), "slot_id": slot.id, "unit_id": "U-OK", "ts": base_ts - 10, "m": {"temp": 20.5}, "err": []}),
+            ("11-0", {"org_id": str(org.org_id), "slot_id": 99999999, "unit_id": "U-BAD", "ts": base_ts - 5, "m": {"temp": 20.5}, "err": []}),
+        ],
+        redis_client=r,
+    )
+    assert res_mixed["inserted"] == 1 and res_mixed["dlq"] == 1
+    assert r.xlen(DLQ_STREAM) >= 1
+
+    res_drain = drain_realtime_stream(redis_client=r, batch_size=10)
+    assert res_drain["inserted"] == 1
+    assert SensorTelemetry.objects.filter(org_id=org.org_id, slot_id=slot.id).count() == 2

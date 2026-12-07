@@ -316,6 +316,18 @@ paths:
       operationId: list_metric_types
       responses:
         "200": { description: Metric catalog }
+  /api/v1/slots/telemetry/summary/:
+    get:
+      tags: [Telemetry]
+      operationId: slots_telemetry_summary
+      responses:
+        "200": { description: Batch latest telemetry and compact recent series for visible slots }
+  /api/v1/telemetry/report-summary/:
+    get:
+      tags: [Telemetry]
+      operationId: telemetry_report_summary
+      responses:
+        "200": { description: Aggregated telemetry and alert summary for reports }
   /api/v1/provisioning/requests/:
     get:
       tags: [Provisioning & Commands]

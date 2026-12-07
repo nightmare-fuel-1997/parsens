@@ -45,6 +45,7 @@ from apps.common.excel import build_xlsx_bytes, sanitize_spreadsheet_cell
 from apps.common.jalali import format_jalali_datetime, format_tehran_iso
 from apps.common.schemas import CONFLICT_RESPONSE, TAG_ALERTS, error_responses
 from apps.devices.models import SensorGroup, SensorSlot
+from apps.tenants.context import tenant_context
 
 
 def _ctx(request) -> tuple[str | None, set[str], bool]:

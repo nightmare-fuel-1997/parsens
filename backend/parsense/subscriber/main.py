@@ -55,10 +55,6 @@ def _setup_django():
 
 def handle_message(msg, *, redis_client=None, now_ts: int | None = None) -> str:
     """Process one inbound MQTT message; returns outcome (`OK`, `DUPLICATE`, `DLQ`, `IGNORED`)."""
-    from django.db import close_old_connections
-
-    close_old_connections()
-
     from parsense.subscriber.diagnostics import (
         dispatch_command_ack,
         dispatch_reported_message,
@@ -164,6 +160,9 @@ def run():
 
     def _on_message(c, userdata, msg):
         try:
+            from django.db import close_old_connections
+
+            close_old_connections()
             outcome = handle_message(msg)
             SUBSCRIBER_MESSAGES.labels(client_id=client_id, outcome=outcome).inc()
             if msg.qos > 0:

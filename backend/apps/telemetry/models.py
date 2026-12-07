@@ -64,12 +64,13 @@ class TenantSafeTelemetryQuerySet(models.QuerySet):
 
     def using(self, alias):
         clone = super().using(alias)
+        from django.conf import settings
         from django.db import connections
 
         if alias == "admin" or (
             alias == "default"
             and "admin" not in connections.databases
-            and connections["default"].vendor == "sqlite"
+            and getattr(settings, "DEBUG", False)
         ):
             clone._admin_unscoped = True
         else:
