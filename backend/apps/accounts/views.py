@@ -147,7 +147,16 @@ class LoginView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.user
         mfa_code = request.data.get("mfa_code")
-        if user.is_platform_staff and not user.is_superuser and mfa.is_confirmed(user):
+        if user.is_platform_staff and not user.is_superuser:
+            if not mfa.is_confirmed(user):
+                return Response(
+                    {
+                        "error": "mfa_required",
+                        "detail": "platform-staff accounts must enroll in TOTP MFA before logging in",
+                        "enrolled": False,
+                    },
+                    status=403,
+                )
             if not mfa.verify_login_code(user, mfa_code):
                 return Response(
                     {
