@@ -9,7 +9,7 @@ import socket
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 import redis
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.telemetry.models import SensorTelemetry
 from parsense.subscriber.dlq import write_dlq
@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 REALTIME_GROUP = "telemetry_consumers"
 DEFAULT_BATCH_SIZE = 500
 DEFAULT_DLQ_AFTER_DELIVERIES = 5
+DEFAULT_PEL_RECLAIM_IDLE_MS = 60_000
 
 _redis_client = None
 
@@ -66,6 +67,16 @@ def ensure_consumer_group(redis_client) -> None:
             raise
 
 
+def _ack_and_delete(r, *ids: str) -> None:
+    if not ids:
+        return
+    r.xack(REALTIME_STREAM, REALTIME_GROUP, *ids)
+    try:
+        r.xdel(REALTIME_STREAM, *ids)
+    except (AttributeError, NotImplementedError):
+        pass
+
+
 def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None) -> dict:
     """Persist a batch of Redis stream `(entry_id, fields)` into `sensor_telemetry` and run alerts."""
     if not entries:
@@ -95,7 +106,7 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
                 topic=REALTIME_STREAM,
                 payload_raw=json.dumps(fields, default=str),
             )
-            r.xack(REALTIME_STREAM, REALTIME_GROUP, entry_id)
+            _ack_and_delete(r, entry_id)
             dlq_count += 1
             continue
 
@@ -124,22 +135,48 @@ def ingest_stream_entries(entries: list[tuple[str, dict]], *, redis_client=None)
         )
 
     inserted = 0
+    saved_ids: list[str] = []
+    saved_eval_items: list[dict] = []
     if rows:
-        with transaction.atomic():
-            SensorTelemetry.objects.bulk_create(rows)
-            inserted = len(rows)
-
-        # Evaluate alerts post-persist (each item wrapped so one alert issue doesn't drop XACK)
         try:
-            from apps.alerts.services.evaluation import evaluate_telemetry_batch
+            with transaction.atomic():
+                SensorTelemetry.objects.bulk_create(rows)
+                inserted = len(rows)
+                saved_ids = valid_ids
+                saved_eval_items = eval_items
+        except IntegrityError:
+            for row, eid, item in zip(rows, valid_ids, eval_items):
+                try:
+                    with transaction.atomic():
+                        row.save(force_insert=True)
+                    inserted += 1
+                    saved_ids.append(eid)
+                    saved_eval_items.append(item)
+                except IntegrityError as exc:
+                    write_dlq(
+                        r,
+                        reason=f"db_integrity_error:{exc}",
+                        topic=REALTIME_STREAM,
+                        payload_raw=json.dumps(item, default=str),
+                        org_id=item["org_id"],
+                        unit_id=item["unit_id"],
+                    )
+                    _ack_and_delete(r, eid)
+                    dlq_count += 1
 
-            evaluate_telemetry_batch(eval_items, redis_client=r)
-        except Exception:
-            logger.exception("alert evaluation failed for telemetry batch")
+        if saved_eval_items:
+            # Evaluate alerts post-persist (each item wrapped so one alert issue doesn't drop XACK)
+            try:
+                from apps.alerts.services.evaluation import evaluate_telemetry_batch
 
-        r.xack(REALTIME_STREAM, REALTIME_GROUP, *valid_ids)
+                evaluate_telemetry_batch(saved_eval_items, redis_client=r)
+            except Exception:
+                logger.exception("alert evaluation failed for telemetry batch")
 
-    return {"inserted": inserted, "acked": len(valid_ids) + dlq_count, "dlq": dlq_count}
+        if saved_ids:
+            _ack_and_delete(r, *saved_ids)
+
+    return {"inserted": inserted, "acked": len(saved_ids) + dlq_count, "dlq": dlq_count}
 
 
 def drain_realtime_stream(*, redis_client=None, batch_size: int | None = None, consumer_name: str | None = None) -> dict:
@@ -165,19 +202,38 @@ def drain_realtime_stream(*, redis_client=None, batch_size: int | None = None, c
                     topic=REALTIME_STREAM,
                     payload_raw=json.dumps(raw_fields, default=str),
                 )
-                r.xack(REALTIME_STREAM, REALTIME_GROUP, eid)
+                _ack_and_delete(r, eid)
     except (AttributeError, NotImplementedError):
         pass
 
-    # 2. Drain unread entries (non-blocking: Celery beat kicks every 2s)
-    resp = r.xreadgroup(
-        REALTIME_GROUP,
-        consumer,
-        {REALTIME_STREAM: ">"},
-        count=limit,
-    )
-    entries: list[tuple[str, dict]] = []
-    for _stream_name, stream_entries in resp or []:
-        entries.extend(stream_entries)
+    # 2. Reclaim stuck PEL entries left behind by crashed/killed workers
+    reclaimed: list[tuple[str, dict]] = []
+    if hasattr(r, "xautoclaim"):
+        try:
+            res = r.xautoclaim(
+                REALTIME_STREAM,
+                REALTIME_GROUP,
+                consumer,
+                min_idle_time=DEFAULT_PEL_RECLAIM_IDLE_MS,
+                start_id="0-0",
+                count=min(limit, 100),
+            )
+            if isinstance(res, (list, tuple)) and len(res) >= 2 and res[1]:
+                reclaimed = [(eid, f) for eid, f in res[1] if f]
+        except (AttributeError, NotImplementedError):
+            pass
+
+    # 3. Drain unread entries (non-blocking: Celery beat kicks every 2s)
+    entries: list[tuple[str, dict]] = list(reclaimed)
+    new_limit = max(0, limit - len(reclaimed))
+    if new_limit > 0:
+        resp = r.xreadgroup(
+            REALTIME_GROUP,
+            consumer,
+            {REALTIME_STREAM: ">"},
+            count=new_limit,
+        )
+        for _stream_name, stream_entries in resp or []:
+            entries.extend(stream_entries)
 
     return ingest_stream_entries(entries, redis_client=r)

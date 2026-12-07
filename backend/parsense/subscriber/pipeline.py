@@ -24,6 +24,7 @@ from apps.tenants.context import tenant_context
 logger = logging.getLogger(__name__)
 
 REALTIME_STREAM = "telemetry:realtime"
+REALTIME_STREAM_MAXLEN = 200000
 ALLOWED_LIVE_STATES = frozenset({"STARTED", "ACTIVE", "SETTLING", "ENDED"})
 KNOWN_METRICS = frozenset({"temp", "humidity", "pressure"})
 
@@ -46,6 +47,7 @@ local ts = ARGV[6]
 local metrics_json = ARGV[7]
 local err_json = ARGV[8]
 local clock_drift = ARGV[9]
+local max_len = ARGV[10]
 
 if redis.call('EXISTS', dedup_key) == 1 then
   return {'DUPLICATE', ''}
@@ -55,7 +57,7 @@ redis.call('SET', dedup_key, '1', 'EX', dedup_ttl)
 redis.call('SET', last_seen_key, now_ts)
 redis.call('HSET', unit_status_key, 'state', 'ONLINE', 'last_seen', now_ts, 'slot_id', slot_id)
 local entry_id = redis.call(
-  'XADD', stream_key, '*',
+  'XADD', stream_key, 'MAXLEN', '~', max_len, '*',
   'org_id', org_id,
   'slot_id', slot_id,
   'unit_id', unit_id,
@@ -271,6 +273,7 @@ def _run_atomic_telemetry(
             metrics_json,
             err_json,
             drift_flag,
+            str(REALTIME_STREAM_MAXLEN),
         )
         return str(res[0]), str(res[1])
     except (AttributeError, NotImplementedError):
@@ -294,6 +297,8 @@ def _run_atomic_telemetry(
                 "err": err_json,
                 "clock_drift": drift_flag,
             },
+            maxlen=REALTIME_STREAM_MAXLEN,
+            approximate=True,
         )
         return "OK", str(entry_id)
 

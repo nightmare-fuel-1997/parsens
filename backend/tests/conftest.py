@@ -186,6 +186,12 @@ class InMemoryRedis:
         lst = self.streams.get(stream, [])
         before = len(lst)
         id_set = set(ids)
+        deleted_indices = [idx for idx, item in enumerate(lst) if item[0] in id_set]
+        if deleted_indices:
+            for (s_name, _grp), g in self.groups.items():
+                if s_name == stream:
+                    dec = sum(1 for idx in deleted_indices if idx < g["cursor"])
+                    g["cursor"] = max(0, g["cursor"] - dec)
         self.streams[stream] = [item for item in lst if item[0] not in id_set]
         return before - len(self.streams[stream])
 
