@@ -594,6 +594,11 @@ def slot_replace_unit(request, slot_id: int):
         slot = SensorSlot.objects.select_for_update().filter(org_id=org_id, pk=slot_id).first()
         if slot is None:
             return Response({"error": "slot not found"}, status=404)
+        if slot.provisioning_status in {"SUSPENDED", "DECOMMISSIONED"}:
+            return Response(
+                {"error": f"cannot replace unit on {slot.provisioning_status} slot"},
+                status=409,
+            )
 
         new_unit = DeviceUnit.objects.select_for_update().filter(unit_id=new_unit_id).first()
         if new_unit is None:

@@ -147,6 +147,22 @@ def bind_unit_to_slot(
     org_id = str(job.org_id)
 
     with transaction.atomic(), tenant_context(org_id):
+        job = InstallationJob.objects.select_for_update().get(pk=job.pk)
+        if job.status not in {"ASSIGNED", "IN_PROGRESS"}:
+            raise ProvisioningConflictError(f"cannot bind units on job in status {job.status}")
+
+        slot = None
+        if slot_id is not None:
+            slot = SensorSlot.objects.select_for_update().filter(org_id=org_id, pk=slot_id).first()
+            if slot is None:
+                raise LookupError("target slot not found in job org")
+            if slot.provisioning_status in {"SUSPENDED", "DECOMMISSIONED"}:
+                raise ProvisioningConflictError(
+                    f"cannot bind unit on {slot.provisioning_status} slot"
+                )
+            if slot.active_unit_id is not None:
+                raise ProvisioningConflictError("target slot already has an active unit; use replace-unit")
+
         unit = DeviceUnit.objects.select_for_update().filter(unit_id=unit_id.strip()).first()
         if unit is None:
             raise LookupError("unit_id not found")
@@ -155,13 +171,7 @@ def bind_unit_to_slot(
         if not unit.claim_code_hash or not verify_password(claim_code.strip(), unit.claim_code_hash):
             raise PermissionError("invalid claim_code")
 
-        if slot_id is not None:
-            slot = SensorSlot.objects.select_for_update().filter(org_id=org_id, pk=slot_id).first()
-            if slot is None:
-                raise LookupError("target slot not found in job org")
-            if slot.active_unit_id is not None:
-                raise ProvisioningConflictError("target slot already has an active unit; use replace-unit")
-        else:
+        if slot is None:
             name = (slot_name or "").strip()
             if not name:
                 raise ValueError("slot_name is required when slot_id is omitted")
@@ -186,6 +196,7 @@ def bind_unit_to_slot(
         unit.bound_at = now
         unit.claim_code_hash = None
         unit.desired_config_version += 1
+        unit.applied_config_version = 0
         unit.save(
             update_fields=[
                 "state",
@@ -193,6 +204,7 @@ def bind_unit_to_slot(
                 "bound_at",
                 "claim_code_hash",
                 "desired_config_version",
+                "applied_config_version",
             ]
         )
 

@@ -127,8 +127,10 @@ def handle_reported_message(unit_id: str, payload: dict) -> dict:
 
     promoted = False
     with transaction.atomic(), tenant_context(slot.org_id):
-        locked_unit = DeviceUnit.objects.select_for_update().get(unit_id=unit_id)
         locked_slot = SensorSlot.objects.select_for_update().get(pk=slot.id)
+        locked_unit = DeviceUnit.objects.select_for_update().get(unit_id=unit_id)
+        if locked_slot.active_unit_id != unit_id or locked_unit.state != "BOUND":
+            return {"handled": True, "promoted": False}
         locked_unit.last_reported_at = now
         unit_fields = ["last_reported_at"]
         if status == "APPLIED" and cv_int is not None and cv_int >= locked_unit.applied_config_version:

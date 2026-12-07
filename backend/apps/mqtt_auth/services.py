@@ -8,6 +8,7 @@ import os
 import urllib.error
 import urllib.request
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.mqtt_auth.models import MqttAclRule, MqttDeviceCredential
@@ -68,8 +69,16 @@ def _emqx_base_url() -> str:
 
 
 def _emqx_login() -> str | None:
-    username = os.environ.get("EMQX_DASHBOARD_USER", "admin")
-    password = os.environ.get("EMQX_DASHBOARD_PASSWORD", "public")
+    username = (
+        os.environ.get("EMQX_DASHBOARD_USER")
+        or os.environ.get("EMQX_API_USER")
+        or "admin"
+    )
+    password = (
+        os.environ.get("EMQX_DASHBOARD_PASSWORD")
+        or os.environ.get("EMQX_API_PASSWORD")
+        or "public"
+    )
     req = urllib.request.Request(
         _emqx_base_url() + "/api/v5/login",
         data=json.dumps({"username": username, "password": password}).encode(),
@@ -141,10 +150,10 @@ def _users_endpoint(username: str | None = None) -> str:
 def builtin_chain_exists() -> bool:
     if _builtin_chain["known"] is None:
         status, payload = _emqx_request("GET", "/api/v5/authentication")
-        if status == 0:
+        if status != 200:
             return False
         chains = payload if isinstance(payload, list) else [payload]
-        ids = {c.get("id") for c in chains if isinstance(c, dict)} if status == 200 else set()
+        ids = {c.get("id") for c in chains if isinstance(c, dict)}
         _builtin_chain["known"] = AUTHN_CHAIN_ID in ids
     return bool(_builtin_chain["known"])
 
@@ -204,26 +213,54 @@ def canonical_unit_acl_rules(unit_id: str, org_id: str | None = None) -> list[di
     return rules
 
 
-def sync_unit_acls(unit_id: str, org_id: str | None = None) -> dict:
-    """Persist literal ACL rows in `mqtt_acl_rules` and push if EMQX built-in-DB is active."""
-    rules = canonical_unit_acl_rules(unit_id, org_id=org_id)
-    MqttAclRule.objects.filter(username=unit_id).delete()
-    MqttAclRule.objects.bulk_create(
-        [
-            MqttAclRule(
-                username=unit_id,
-                topic=r["topic"],
-                permission=r["permission"],
-                action=r["action"],
-            )
-            for r in rules
-        ]
+def _push_unit_acls_to_emqx(unit_id: str, rules: list[dict]) -> bool:
+    if not builtin_chain_exists():
+        return True
+    status, _ = _emqx_request(
+        "PUT",
+        _rules_endpoint(unit_id),
+        {"username": unit_id, "rules": rules},
     )
-    reachable = True
-    if builtin_chain_exists():
-        status, _ = _emqx_request("PUT", _rules_endpoint(unit_id), rules)
-        reachable = status in (200, 201, 204)
-    return {"synced": len(rules), "reachable": reachable}
+    if status == 404:
+        status, _ = _emqx_request(
+            "POST",
+            "/api/v5/authorization/sources/built_in_database/rules/users",
+            [{"username": unit_id, "rules": rules}],
+        )
+    ok = status in (200, 201, 204)
+    if not ok:
+        logger.warning("EMQX ACL push failed for unit=%s status=%s", unit_id, status)
+    return ok
+
+
+def _delete_unit_acls_from_emqx(unit_id: str) -> bool:
+    if not builtin_chain_exists():
+        return True
+    status, _ = _emqx_request("DELETE", _rules_endpoint(unit_id))
+    ok = status in (200, 204, 404)
+    if not ok:
+        logger.warning("EMQX ACL delete failed for unit=%s status=%s", unit_id, status)
+    return ok
+
+
+def sync_unit_acls(unit_id: str, org_id: str | None = None) -> dict:
+    """Persist literal ACL rows in `mqtt_acl_rules` and push post-commit if EMQX built-in-DB is active."""
+    rules = canonical_unit_acl_rules(unit_id, org_id=org_id)
+    with transaction.atomic():
+        MqttAclRule.objects.filter(username=unit_id).delete()
+        MqttAclRule.objects.bulk_create(
+            [
+                MqttAclRule(
+                    username=unit_id,
+                    topic=r["topic"],
+                    permission=r["permission"],
+                    action=r["action"],
+                )
+                for r in rules
+            ]
+        )
+        transaction.on_commit(lambda uid=unit_id, rlist=rules: _push_unit_acls_to_emqx(uid, rlist))
+    return {"synced": len(rules), "reachable": True}
 
 
 def revoke_unit_acls(unit_id: str, *, keep_device_lane: bool = False) -> dict:
@@ -231,12 +268,10 @@ def revoke_unit_acls(unit_id: str, *, keep_device_lane: bool = False) -> dict:
     if keep_device_lane:
         return sync_unit_acls(unit_id, org_id=None)
 
-    deleted_count, _ = MqttAclRule.objects.filter(username=unit_id).delete()
-    reachable = True
-    if builtin_chain_exists():
-        status, _ = _emqx_request("DELETE", _rules_endpoint(unit_id))
-        reachable = status in (200, 204, 404)
-    return {"revoked": deleted_count, "reachable": reachable}
+    with transaction.atomic():
+        deleted_count, _ = MqttAclRule.objects.filter(username=unit_id).delete()
+        transaction.on_commit(lambda uid=unit_id: _delete_unit_acls_from_emqx(uid))
+    return {"revoked": deleted_count, "reachable": True}
 
 
 def stage_rotation(credential: MqttDeviceCredential, new_plaintext: str) -> MqttDeviceCredential:
