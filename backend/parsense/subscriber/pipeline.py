@@ -71,19 +71,9 @@ return {'OK', entry_id}
 
 
 def _config_int(key: str, default: int) -> int:
-    try:
-        from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_int
 
-        raw = (
-            SystemConfiguration.objects.filter(key=key)
-            .values_list("value", flat=True)
-            .first()
-        )
-        if raw is not None:
-            return int(str(raw).strip())
-    except Exception:
-        pass
-    return default
+    return get_config_int(key, default)
 
 
 def resolve_slot_binding(redis_client, org_id: str, unit_id: str) -> dict | None:

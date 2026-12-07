@@ -7,6 +7,8 @@ from datetime import date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Count
+from django.db.models.functions import TruncMinute
 from django.utils import timezone
 
 from apps.alerts.models import AlertInstance
@@ -173,31 +175,34 @@ def build_slot_uptime_for_day(target_day: date | None = None) -> int:
     slots = list(
         SensorSlot.objects.using(alias)
         .filter(provisioning_status="PROVISIONED")
-        .values("id", "org_id")
+        .values("id", "org_id", "report_interval_sec")
     )
-    rows = list(
+    counts_qs = (
         SensorTelemetry.objects.using(alias)
-        .filter(device_ts__gte=start_dt, device_ts__lt=end_dt)
-        .values("org_id", "slot_id", "device_ts")
+        .filter(server_received_ts__gte=start_dt, server_received_ts__lt=end_dt)
+        .values("org_id", "slot_id")
+        .annotate(received_minutes=Count(TruncMinute("device_ts"), distinct=True))
     )
-    mins_by_slot: dict[tuple[str, int], set[int]] = {}
-    for r in rows:
-        minute_bucket = int(r["device_ts"].timestamp()) // 60
-        mins_by_slot.setdefault((str(r["org_id"]), int(r["slot_id"])), set()).add(minute_bucket)
+    mins_by_slot = {
+        (str(r["org_id"]), int(r["slot_id"])): int(r["received_minutes"] or 0)
+        for r in counts_qs
+    }
 
     written = 0
     for s in slots:
         oid = str(s["org_id"])
         sid = int(s["id"])
-        received = min(1440, len(mins_by_slot.get((oid, sid), set())))
-        pct = Decimal(str(round((received / 1440.0) * 100.0, 2)))
+        interval = max(15, int(s.get("report_interval_sec") or 60))
+        expected = max(1, min(1440, 86400 // interval))
+        received = min(expected, mins_by_slot.get((oid, sid), 0))
+        pct = Decimal(str(round((received / float(expected)) * 100.0, 2)))
         with tenant_context(oid):
             SlotDailyUptime.objects.update_or_create(
                 org_id=oid,
                 slot_id=sid,
                 day=day,
                 defaults={
-                    "expected_minutes": 1440,
+                    "expected_minutes": expected,
                     "received_minutes": received,
                     "uptime_pct": pct,
                 },

@@ -44,19 +44,9 @@ def set_redis_client(client) -> None:
 
 
 def _config_int(key: str, default: int) -> int:
-    try:
-        from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_int
 
-        raw = (
-            SystemConfiguration.objects.filter(key=key)
-            .values_list("value", flat=True)
-            .first()
-        )
-        if raw is not None:
-            return max(1, int(str(raw).strip()))
-    except Exception:
-        pass
-    return default
+    return get_config_int(key, default, minimum=1)
 
 
 def ensure_consumer_group(redis_client) -> None:

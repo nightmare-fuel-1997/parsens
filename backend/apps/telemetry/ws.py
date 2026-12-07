@@ -18,7 +18,13 @@ def get_ws_redis():
     global _redis_client
     if _redis_client is None:
         url = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
-        _redis_client = redis.Redis.from_url(url, decode_responses=True)
+        _redis_client = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=2,
+            socket_timeout=3,
+            health_check_interval=30,
+        )
     return _redis_client
 
 
@@ -54,16 +60,6 @@ def authenticate_ws_scope(scope) -> tuple[object | None, dict | None]:
 
 
 def max_ws_connections_per_user() -> int:
-    try:
-        from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_int
 
-        raw = (
-            SystemConfiguration.objects.filter(key="ws_max_connections_per_user")
-            .values_list("value", flat=True)
-            .first()
-        )
-        if raw is not None:
-            return max(1, int(str(raw).strip()))
-    except Exception:
-        pass
-    return 5
+    return get_config_int("ws_max_connections_per_user", 5, minimum=1)

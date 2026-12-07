@@ -45,6 +45,7 @@ def _auth_and_resolve_allowed_slots(scope):
         return user, claims, allowed_slot_ids(user, org_id)
 
 
+@database_sync_to_async
 def _acquire_ws_slot(user_id: int) -> bool:
     try:
         r = get_ws_redis()
@@ -59,6 +60,7 @@ def _acquire_ws_slot(user_id: int) -> bool:
         return True
 
 
+@database_sync_to_async
 def _release_ws_slot(user_id: int) -> None:
     try:
         r = get_ws_redis()
@@ -75,18 +77,18 @@ class _SafeWsMixin:
 
     _slot_acquired = False
 
-    def _release_if_acquired(self) -> None:
+    async def _release_if_acquired(self) -> None:
         if getattr(self, "_slot_acquired", False):
             self._slot_acquired = False
             if hasattr(self, "user_id"):
-                _release_ws_slot(self.user_id)
+                await _release_ws_slot(self.user_id)
 
     async def __call__(self, scope, receive, send):
         self._slot_acquired = False
         try:
             return await super().__call__(scope, receive, send)
         finally:
-            self._release_if_acquired()
+            await self._release_if_acquired()
 
 
 class SlotTelemetryConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
@@ -101,7 +103,7 @@ class SlotTelemetryConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
         if not allowed or not claims.get("org_id"):
             await self.close(code=4403)
             return
-        if not _acquire_ws_slot(user.id):
+        if not await _acquire_ws_slot(user.id):
             await self.close(code=4429)
             return
 
@@ -119,7 +121,7 @@ class SlotTelemetryConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
                 await self.channel_layer.group_discard(self.group_name, self.channel_name)
             except Exception:
                 pass
-        self._release_if_acquired()
+        await self._release_if_acquired()
 
     async def telemetry_reading(self, event):
         await self.send_json(event["payload"])
@@ -139,7 +141,7 @@ class OrgAlertConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
         if not claims or not claims.get("org_id"):
             await self.close(code=4403)
             return
-        if not _acquire_ws_slot(user.id):
+        if not await _acquire_ws_slot(user.id):
             await self.close(code=4429)
             return
 
@@ -157,7 +159,7 @@ class OrgAlertConsumer(_SafeWsMixin, AsyncJsonWebsocketConsumer):
                 await self.channel_layer.group_discard(self.group_name, self.channel_name)
             except Exception:
                 pass
-        self._release_if_acquired()
+        await self._release_if_acquired()
 
     async def alert_event(self, event):
         payload = event["payload"]

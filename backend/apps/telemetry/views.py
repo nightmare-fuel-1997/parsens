@@ -6,6 +6,7 @@ import csv
 import io
 
 from django.http import HttpResponse
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import api_view, permission_classes
@@ -23,6 +24,15 @@ from apps.telemetry.serializers import (
     MetricTypeOutSerializer,
     TelemetryPointSerializer,
 )
+
+
+def _parse_query_dt(raw: str):
+    dt = parse_datetime(raw)
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        return timezone.make_aware(dt, timezone.get_current_timezone())
+    return dt
 
 
 def _slot_scoped_check(request, slot_id: int) -> tuple[str | None, SensorSlot | None, Response | None]:
@@ -101,12 +111,12 @@ def slot_telemetry_history(request, slot_id: int):
     start_raw = request.query_params.get("start")
     end_raw = request.query_params.get("end")
     if start_raw:
-        dt = parse_datetime(start_raw)
+        dt = _parse_query_dt(start_raw)
         if dt is None:
             return Response({"error": "invalid start timestamp"}, status=400)
         qs = qs.filter(server_received_ts__gte=dt)
     if end_raw:
-        dt = parse_datetime(end_raw)
+        dt = _parse_query_dt(end_raw)
         if dt is None:
             return Response({"error": "invalid end timestamp"}, status=400)
         qs = qs.filter(server_received_ts__lte=dt)
@@ -164,13 +174,13 @@ def slot_telemetry_aggregates(request, slot_id: int):
         qs = qs.filter(metric_id=metric)
     start_raw = request.query_params.get("start")
     if start_raw:
-        dt = parse_datetime(start_raw)
+        dt = _parse_query_dt(start_raw)
         if dt is None:
             return Response({"error": "invalid start timestamp"}, status=400)
         qs = qs.filter(bucket_hr__gte=dt)
     end_raw = request.query_params.get("end")
     if end_raw:
-        dt = parse_datetime(end_raw)
+        dt = _parse_query_dt(end_raw)
         if dt is None:
             return Response({"error": "invalid end timestamp"}, status=400)
         qs = qs.filter(bucket_hr__lte=dt)
@@ -221,19 +231,19 @@ def slot_telemetry_export(request, slot_id: int):
     if fmt not in {"csv", "xlsx"}:
         return Response({"error": "export_format must be 'csv' or 'xlsx'"}, status=400)
 
-    qs = SensorTelemetry.objects.filter(org_id=org_id, slot_id=slot.id).order_by("-device_ts")
+    qs = SensorTelemetry.objects.filter(org_id=org_id, slot_id=slot.id).order_by("-server_received_ts")
     start_raw = request.query_params.get("start")
     end_raw = request.query_params.get("end")
     if start_raw:
-        dt = parse_datetime(start_raw)
+        dt = _parse_query_dt(start_raw)
         if dt is None:
             return Response({"error": "invalid start timestamp"}, status=400)
-        qs = qs.filter(device_ts__gte=dt)
+        qs = qs.filter(server_received_ts__gte=dt)
     if end_raw:
-        dt = parse_datetime(end_raw)
+        dt = _parse_query_dt(end_raw)
         if dt is None:
             return Response({"error": "invalid end timestamp"}, status=400)
-        qs = qs.filter(device_ts__lte=dt)
+        qs = qs.filter(server_received_ts__lte=dt)
 
     items = list(qs[:5000])
     has_pressure = "pressure" in (slot.supported_metrics or []) or any(

@@ -27,19 +27,9 @@ class ProvisioningConflictError(ValueError):
 
 
 def _default_cmd_ttl_sec() -> int:
-    try:
-        from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_int
 
-        raw = (
-            SystemConfiguration.objects.filter(key="cmd_timeout_ttl_sec")
-            .values_list("value", flat=True)
-            .first()
-        )
-        if raw is not None:
-            return max(30, int(str(raw).strip()))
-    except Exception:
-        pass
-    return 300
+    return get_config_int("cmd_timeout_ttl_sec", 300, minimum=30)
 
 
 def publish_desired_config_for_slot(slot: SensorSlot) -> bool:

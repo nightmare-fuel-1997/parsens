@@ -97,17 +97,9 @@ def set_otp_dispatcher(dispatcher: Callable[[object, str, str], None] | None) ->
 
 
 def _config_int(key: str, default: int) -> int:
-    try:
-        from apps.system_config.models import SystemConfiguration
+    from apps.system_config.services import get_config_int
 
-        raw = SystemConfiguration.objects.filter(key=key).values_list("value", flat=True).first()
-        if raw is not None:
-            val = int(str(raw).strip())
-            if val > 0:
-                return val
-    except Exception:
-        pass
-    return default
+    return get_config_int(key, default, minimum=1)
 
 
 def _hash_otp(user_id: int, code: str) -> str:
