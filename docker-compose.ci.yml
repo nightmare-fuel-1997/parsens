@@ -40,11 +40,10 @@ services:
 
   emqx:
     image: emqx:5.5.1
-    mem_limit: 512m
+    mem_limit: 768m
     cpus: 1.0
     environment:
       EMQX_DASHBOARD__DEFAULT_PASSWORD: "dev_password"
-      EMQX_DASHBOARD__LISTENERS__HTTP__AUTH_TYPE: "basic"
       EMQX_AUTHENTICATION__1__MECHANISM: "password_based"
       EMQX_AUTHENTICATION__1__BACKEND: "built_in_database"
       EMQX_AUTHORIZATION__NO_MATCH: "deny"
@@ -56,9 +55,10 @@ services:
       - ./scripts/emqx-api-keys.txt:/opt/emqx/etc/api_keys:ro
     healthcheck:
       test: ["CMD", "emqx", "ctl", "status"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      interval: 15s
+      timeout: 20s
+      retries: 15
+      start_period: 60s
 
   test:
     build:
