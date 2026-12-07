@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 
 from apps.alerts.services.capability_profile import metric_enabled_for_slot
@@ -49,6 +50,8 @@ def evaluate_threshold_breaches(
             continue
 
         val = float(metrics[metric])
+        if not math.isfinite(val):
+            continue
         min_v = rule.get("min_value")
         max_v = rule.get("max_value")
         duration_sec = (
@@ -69,8 +72,31 @@ def evaluate_threshold_breaches(
             direction = "THRESHOLD_LOW"
             limit = float(min_v)
 
+        recovered_any = False
+        if direction != "THRESHOLD_HIGH" and (max_v is None or val <= (float(max_v) - hyst)):
+            cnt_hi = resolve_active_alerts(
+                org_id=org_id,
+                slot_id=slot_id,
+                alert_type="THRESHOLD_HIGH",
+                metric_code=metric,
+                reason="recovered_hysteresis",
+            )
+            recovered_any = recovered_any or bool(cnt_hi)
+        if direction != "THRESHOLD_LOW" and (min_v is None or val >= (float(min_v) + hyst)):
+            cnt_lo = resolve_active_alerts(
+                org_id=org_id,
+                slot_id=slot_id,
+                alert_type="THRESHOLD_LOW",
+                metric_code=metric,
+                reason="recovered_hysteresis",
+            )
+            recovered_any = recovered_any or bool(cnt_lo)
+        if recovered_any:
+            resolved.append(metric)
+
         if direction is not None:
             if muted:
+                r.delete(bkey)
                 continue
             raw_state = r.get(bkey)
             state = None
@@ -81,6 +107,9 @@ def evaluate_threshold_breaches(
                     state = None
             if state is None or state.get("dir") != direction:
                 state = {"dir": direction, "started_ts": now_ts}
+            elif now_ts < int(state["started_ts"]):
+                # Ignore out-of-order historical reading older than active breach start
+                continue
             elapsed = now_ts - int(state["started_ts"])
             r.set(bkey, json.dumps(state), ex=max(600, duration_sec * 3))
             if elapsed >= duration_sec:
@@ -96,26 +125,6 @@ def evaluate_threshold_breaches(
                 )
                 fired.append(f"{metric}:{direction}")
         else:
-            # Clear pending breach timer cleanly; auto-resolve active threshold alerts if past hysteresis
             r.delete(bkey)
-            within_high = max_v is None or val <= (float(max_v) - hyst)
-            within_low = min_v is None or val >= (float(min_v) + hyst)
-            if within_high and within_low:
-                cnt_hi = resolve_active_alerts(
-                    org_id=org_id,
-                    slot_id=slot_id,
-                    alert_type="THRESHOLD_HIGH",
-                    metric_code=metric,
-                    reason="recovered_hysteresis",
-                )
-                cnt_lo = resolve_active_alerts(
-                    org_id=org_id,
-                    slot_id=slot_id,
-                    alert_type="THRESHOLD_LOW",
-                    metric_code=metric,
-                    reason="recovered_hysteresis",
-                )
-                if cnt_hi or cnt_lo:
-                    resolved.append(metric)
 
     return {"fired": fired, "resolved": resolved}

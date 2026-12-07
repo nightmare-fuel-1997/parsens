@@ -6,7 +6,7 @@ import csv
 import io
 from uuid import UUID
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -96,7 +96,10 @@ def _filtered_alerts_qs(request, org_id: str, is_staff_sess: bool):
             qs = qs.filter(status=norm)
     slot_id = request.query_params.get("slot_id")
     if slot_id:
-        qs = qs.filter(slot_id=slot_id)
+        try:
+            qs = qs.filter(slot_id=int(slot_id))
+        except (TypeError, ValueError):
+            raise ValueError("slot_id must be an integer")
     severity = request.query_params.get("severity")
     if severity:
         qs = qs.filter(severity=severity)
@@ -119,7 +122,10 @@ def list_alerts(request):
     org_id, _, is_staff_sess = _ctx(request)
     if not org_id:
         return Response({"error": "no active org"}, status=403)
-    qs = _filtered_alerts_qs(request, org_id, is_staff_sess)
+    try:
+        qs = _filtered_alerts_qs(request, org_id, is_staff_sess)
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=400)
     return Response([_alert_out(a) for a in qs[:500]])
 
 
@@ -149,7 +155,10 @@ def export_alerts(request):
     if fmt not in {"csv", "xlsx"}:
         return Response({"error": "export_format must be 'csv' or 'xlsx'"}, status=400)
 
-    items = list(_filtered_alerts_qs(request, org_id, is_staff_sess)[:5000])
+    try:
+        items = list(_filtered_alerts_qs(request, org_id, is_staff_sess)[:5000])
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=400)
     headers = [
         "alert_id",
         "slot_id",
@@ -330,7 +339,10 @@ def thresholds_collection(request):
                 qs = qs.filter(slot_id__in=allowed)
         slot_id = request.query_params.get("slot_id")
         if slot_id:
-            qs = qs.filter(slot_id=slot_id)
+            try:
+                qs = qs.filter(slot_id=int(slot_id))
+            except (TypeError, ValueError):
+                return Response({"error": "slot_id must be an integer"}, status=400)
         return Response([_thresh_out(t) for t in qs])
 
     if not ({"owner", "operator"} & roles):
@@ -357,6 +369,7 @@ def thresholds_collection(request):
                 "severity": data.get("severity", "CRITICAL"),
                 "is_enabled": data.get("is_enabled", True),
                 "updated_by": request.user,
+                "updated_at": timezone.now(),
             },
         )
         AccountActivityLog.objects.create(
@@ -408,7 +421,10 @@ def threshold_detail(request, rule_id: int):
     for field in ("min_value", "max_value", "breach_duration_sec", "hysteresis", "severity", "is_enabled"):
         if field in data:
             setattr(rule, field, data[field])
+    if rule.min_value is not None and rule.max_value is not None and rule.min_value >= rule.max_value:
+        return Response({"error": "min_value must be less than max_value"}, status=400)
     rule.updated_by = request.user
+    rule.updated_at = timezone.now()
     rule.save()
     return Response(_thresh_out(rule))
 
@@ -455,15 +471,16 @@ def threshold_profiles(request):
         return Response({"error": "invalid profile", "detail": serializer.errors}, status=400)
     data = serializer.validated_data
     name = data["name"].strip()
-    if ThresholdProfile.objects.filter(org_id=org_id, name=name).exists():
+    try:
+        p = ThresholdProfile.objects.create(
+            org_id=org_id,
+            name=name,
+            description=data.get("description"),
+            rules=data["rules"],
+            created_by=request.user,
+        )
+    except IntegrityError:
         return Response({"error": "profile with this name already exists"}, status=409)
-    p = ThresholdProfile.objects.create(
-        org_id=org_id,
-        name=name,
-        description=data.get("description"),
-        rules=data["rules"],
-        created_by=request.user,
-    )
     return Response(
         {
             "id": p.id,
@@ -496,7 +513,10 @@ def apply_slot_profile(request, slot_id: int):
     if slot is None or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id)):
         return Response({"error": "slot not found"}, status=404)
 
-    pid = request.data.get("profile_id")
+    serializer = ApplyProfileRequestSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({"error": "invalid profile_id", "detail": serializer.errors}, status=400)
+    pid = serializer.validated_data["profile_id"]
     profile = ThresholdProfile.objects.filter(org_id=org_id, pk=pid).first()
     if profile is None:
         return Response({"error": "threshold profile not found"}, status=404)
