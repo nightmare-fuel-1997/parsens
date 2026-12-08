@@ -145,7 +145,7 @@ export function StaffShell() {
     setMfaError(null);
     try {
       await disableMfa(disablePassword, code);
-      push({ title: 'ورود دومرحله‌ای غیرفعال شد', detail: 'برای ورود بعدی تنظیم مجدد TOTP انجام می‌شود.', tone: 'default' });
+      push({ title: 'ورود دومرحله‌ای غیرفعال شد', detail: 'از ورود بعدی تنها با رمز عبور وارد می‌شوید.', tone: 'default' });
       setMfaModalOpen(false);
       setDisablePassword('');
       setDisableCode('');

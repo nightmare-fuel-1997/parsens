@@ -149,16 +149,16 @@ def test_platform_staff_mfa_support_session_and_platform_org_crud(api_client, us
         staff_role="admin",
     )
 
-    # Without MFA setup -> 403 mfa_required
-    blocked = api_client.post(
+    # Without TOTP enabled -> password login succeeds directly (2FA is optional)
+    direct_login = api_client.post(
         "/api/v1/auth/login/",
         {"identifier": "support_op", "password": "StaffPass!23"},
         format="json",
     )
-    assert blocked.status_code == 403
-    assert blocked.json()["error"] == "mfa_required"
+    assert direct_login.status_code == 200
+    assert direct_login.json()["user"]["mfa_enabled"] is False
 
-    # First-run setup + confirm
+    # Optional enrollment: setup + confirm enables TOTP for future logins
     setup = api_client.post(
         "/api/v1/auth/mfa/setup/",
         {"username": "support_op", "password": "StaffPass!23"},
@@ -176,6 +176,16 @@ def test_platform_staff_mfa_support_session_and_platform_org_crud(api_client, us
     assert conf.status_code == 200
     assert conf.json()["confirmed"] is True
 
+    # Once TOTP is enabled, password-only login asks for TOTP code
+    blocked = api_client.post(
+        "/api/v1/auth/login/",
+        {"identifier": "support_op", "password": "StaffPass!23"},
+        format="json",
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["error"] == "mfa_required"
+    assert blocked.json()["enrolled"] is True
+
     # Staff login succeeds with live TOTP code
     ok_login = api_client.post(
         "/api/v1/auth/login/",
@@ -183,6 +193,7 @@ def test_platform_staff_mfa_support_session_and_platform_org_crud(api_client, us
         format="json",
     )
     assert ok_login.status_code == 200
+    assert ok_login.json()["user"]["mfa_enabled"] is True
     staff_headers = {"HTTP_AUTHORIZATION": f"Bearer {ok_login.json()['access_token']}"}
 
     # Create controlled B2B organization + initial owner

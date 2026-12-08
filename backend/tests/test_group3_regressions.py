@@ -21,22 +21,62 @@ from tests.conftest import InMemoryRedis, auth_headers_for
 
 
 @pytest.mark.django_db
-def test_platform_staff_unenrolled_login_returns_mfa_required_enrolled_false(api_client, user_factory):
+def test_platform_staff_optional_totp_lifecycle(api_client, user_factory):
+    import pyotp
+
     user_factory(
-        username="unenrolled_staff",
+        username="optional_mfa_staff",
         password="StaffPass!23",
         is_platform_staff=True,
         staff_role="support",
     )
-    res = api_client.post(
+    # 1. Unenrolled staff can log in with password only (TOTP is optional)
+    res_direct = api_client.post(
         "/api/v1/auth/login/",
-        {"identifier": "unenrolled_staff", "password": "StaffPass!23"},
+        {"identifier": "optional_mfa_staff", "password": "StaffPass!23"},
         format="json",
     )
-    assert res.status_code == 403
-    body = res.json()
-    assert body["error"] == "mfa_required"
-    assert body["enrolled"] is False
+    assert res_direct.status_code == 200
+    assert res_direct.json()["user"]["mfa_enabled"] is False
+    h = {"HTTP_AUTHORIZATION": f"Bearer {res_direct.json()['access_token']}"}
+
+    # 2. Staff enables optional TOTP from console
+    setup = api_client.post("/api/v1/auth/mfa/setup/", {}, **h, format="json")
+    assert setup.status_code == 200
+    secret = setup.json()["secret"]
+    conf = api_client.post(
+        "/api/v1/auth/mfa/confirm/",
+        {"code": pyotp.TOTP(secret).now()},
+        **h,
+        format="json",
+    )
+    assert conf.status_code == 200
+
+    # 3. Once enabled, password-only login requires TOTP (403 enrolled=True)
+    res_mfa = api_client.post(
+        "/api/v1/auth/login/",
+        {"identifier": "optional_mfa_staff", "password": "StaffPass!23"},
+        format="json",
+    )
+    assert res_mfa.status_code == 403
+    assert res_mfa.json()["error"] == "mfa_required"
+    assert res_mfa.json()["enrolled"] is True
+
+    # 4. Disabling TOTP restores password-only login
+    dis = api_client.post(
+        "/api/v1/auth/mfa/disable/",
+        {"password": "StaffPass!23", "code": pyotp.TOTP(secret).now()},
+        **h,
+        format="json",
+    )
+    assert dis.status_code == 200
+    res_after = api_client.post(
+        "/api/v1/auth/login/",
+        {"identifier": "optional_mfa_staff", "password": "StaffPass!23"},
+        format="json",
+    )
+    assert res_after.status_code == 200
+    assert res_after.json()["user"]["mfa_enabled"] is False
 
 
 @pytest.mark.django_db

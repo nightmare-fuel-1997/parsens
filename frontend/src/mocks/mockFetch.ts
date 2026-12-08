@@ -6,7 +6,7 @@
 //   any other tenant id + password     -> tenant user (3 orgs, triggers Step 3 org picker)
 //   password "wrong"                   -> 401 invalid credentials
 //   "staff" / "support@parsense.ir"    -> 403 mfa_required (enrolled: true) until mfa_code "123456"
-//   "newstaff@parsense.ir"             -> 403 mfa_required (enrolled: false) until mfa/confirm "123456"
+//   "newstaff@parsense.ir"             -> 200 direct login (TOTP optional until mfa/confirm "123456")
 //   OTP code "123456"                  -> success, anything else -> 401
 
 import type { LoginResponse, OrgMembership, UserProfile } from '../auth/types';
@@ -255,22 +255,15 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
       if (body.password === 'wrong') return json(401, { error: 'invalid credentials' });
       if (isStaffIdentifier(id)) {
         const enrolled = id !== 'newstaff@parsense.ir' || newStaffEnrolled;
-        if (!enrolled) {
+        if (enrolled && body.mfa_code !== '123456') {
           return json(403, {
             error: 'mfa_required',
-            detail: 'no confirmed MFA enrollment — POST /auth/mfa/setup/',
-            enrolled: false,
-          });
-        }
-        if (body.mfa_code !== '123456') {
-          return json(403, {
-            error: 'mfa_required',
-            detail: 'platform-staff accounts must verify a TOTP code',
+            detail: 'platform-staff accounts with TOTP enabled must verify a TOTP code',
             enrolled: true,
           });
         }
         sessionOrgId = null;
-        return json(200, ok(staffUserFor(id)));
+        return json(200, ok({ ...staffUserFor(id), mfa_enabled: enrolled }));
       }
       singleOrgMode = id === 'single@parsense.ir';
       sessionOrgId = ORGS[0].org_id;
