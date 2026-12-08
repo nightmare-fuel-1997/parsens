@@ -200,19 +200,16 @@ def group_detail(request, group_id: int):
     if not org_id:
         return Response({"error": "no active org"}, status=403)
     group = SensorGroup.objects.filter(org_id=org_id, pk=group_id).first()
-    if group is None or not can_access_group(
-        request.user,
-        org_id,
-        group_id,
-        min_role="operator" if request.method != "GET" else None,
-    ):
+    if group is None or not can_access_group(request.user, org_id, group_id):
         return Response({"error": "group not found"}, status=404)
 
     if request.method == "GET":
         slot_count = SensorSlot.objects.filter(org_id=org_id, group=group).count()
         return Response(_group_out(group, slot_count=slot_count))
 
-    if "owner" not in roles:
+    if "owner" not in roles or not can_access_group(
+        request.user, org_id, group_id, min_role="owner"
+    ):
         return Response({"error": "only org owner may modify or delete groups"}, status=403)
 
     if request.method == "DELETE":
@@ -368,7 +365,6 @@ def slot_detail(request, slot_id: int):
         request.user,
         org_id,
         slot.pk,
-        min_role="operator" if request.method != "GET" else None,
     ):
         return Response({"error": "slot not found"}, status=404)
 
@@ -376,7 +372,10 @@ def slot_detail(request, slot_id: int):
         return Response(_slot_out(slot))
 
     if request.method == "DELETE":
-        if "owner" not in roles:
+        if "owner" not in roles or (
+            not _has_staff_session(request, claims)
+            and not can_access_slot(request.user, org_id, slot.pk, min_role="owner")
+        ):
             return Response({"error": "only org owner may delete slots"}, status=403)
         if slot.active_unit_id is not None or SensorHardwareHistory.objects.filter(slot=slot).exists():
             return Response({"error": "slot has hardware history or active unit"}, status=409)
@@ -396,7 +395,10 @@ def slot_detail(request, slot_id: int):
             slot.delete()
         return Response(status=204)
 
-    if not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims):
+    if (not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims)) or (
+        not _has_staff_session(request, claims)
+        and not can_access_slot(request.user, org_id, slot.pk, min_role="operator")
+    ):
         return Response({"error": "forbidden"}, status=403)
 
     serializer = SensorSlotUpdateSerializer(data=request.data)
@@ -475,7 +477,6 @@ def slot_roc_config(request, slot_id: int):
         request.user,
         org_id,
         slot.pk,
-        min_role="operator" if request.method != "GET" else None,
     ):
         return Response({"error": "slot not found"}, status=404)
 
@@ -490,7 +491,10 @@ def slot_roc_config(request, slot_id: int):
             }
         )
 
-    if not ({"owner", "operator"} & roles):
+    if not ({"owner", "operator"} & roles) or (
+        not _has_staff_session(request, claims)
+        and not can_access_slot(request.user, org_id, slot.pk, min_role="operator")
+    ):
         return Response({"error": "owner or operator role required"}, status=403)
 
     serializer = RocConfigUpdateSerializer(data=request.data)
@@ -757,7 +761,6 @@ def slot_photos(request, slot_id: int):
         request.user,
         org_id,
         slot.pk,
-        min_role="operator" if request.method != "GET" else None,
     ):
         return Response({"error": "slot not found"}, status=404)
 
@@ -777,7 +780,10 @@ def slot_photos(request, slot_id: int):
             ]
         )
 
-    if not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims):
+    if (not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims)) or (
+        not _has_staff_session(request, claims)
+        and not can_access_slot(request.user, org_id, slot.pk, min_role="operator")
+    ):
         return Response({"error": "forbidden"}, status=403)
 
     upload = request.FILES.get("file")

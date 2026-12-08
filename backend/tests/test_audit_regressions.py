@@ -88,7 +88,8 @@ def test_scoped_user_isolation_slots_groups_mutes_audit_reconciliation(
 
     logs_res = api_client.get("/api/v1/audit-logs/", **h)
     assert logs_res.status_code == 200
-    log_items = logs_res.json().get("results", logs_res.json())
+    logs_payload = logs_res.json()
+    log_items = logs_payload["results"] if isinstance(logs_payload, dict) else logs_payload
     assert {item["action"] for item in log_items} == {"A1"}
 
     recon_res = api_client.get("/api/v1/reconciliation/", **h)
@@ -330,8 +331,8 @@ def test_resolve_recipients_inactive_user_metrics_ttl_and_hourly_unknown_metric(
     written = build_metric_hourly_for_window(bucket)
     assert written == 1
     assert MetricHourlyAggregate.objects.filter(
-        org=org, slot=slot, bucket_hr=bucket, metric_id="temp"
+        org_id=org.org_id, slot_id=slot.id, bucket_hr=bucket, metric_id="temp"
     ).exists()
     assert not MetricHourlyAggregate.objects.filter(
-        org=org, slot=slot, bucket_hr=bucket, metric_id="unknown_metric_xyz"
+        org_id=org.org_id, slot_id=slot.id, bucket_hr=bucket, metric_id="unknown_metric_xyz"
     ).exists()
