@@ -164,7 +164,9 @@ def export_alerts(request):
         return Response({"error": "export_format must be 'csv' or 'xlsx'"}, status=400)
 
     try:
-        items = list(_filtered_alerts_qs(request, org_id, is_staff_sess)[:5000])
+        raw_items = list(_filtered_alerts_qs(request, org_id, is_staff_sess)[:5001])
+        truncated = len(raw_items) > 5000
+        items = raw_items[:5000]
     except ValueError as exc:
         return Response({"error": str(exc)}, status=400)
     headers = [
@@ -210,6 +212,8 @@ def export_alerts(request):
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         resp["Content-Disposition"] = 'attachment; filename="parsense-alerts.xlsx"'
+        resp["X-Export-Limit"] = "5000"
+        resp["X-Export-Truncated"] = "true" if truncated else "false"
         return resp
 
     buf = io.StringIO()
@@ -218,6 +222,8 @@ def export_alerts(request):
     writer.writerows([[sanitize_spreadsheet_cell(c) for c in row] for row in rows])
     resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = 'attachment; filename="parsense-alerts.csv"'
+    resp["X-Export-Limit"] = "5000"
+    resp["X-Export-Truncated"] = "true" if truncated else "false"
     return resp
 
 

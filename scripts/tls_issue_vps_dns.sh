@@ -142,6 +142,9 @@ sudo cp "$LIVE_DIR/chain.pem"     certs/chain.pem
 sudo cp "$LIVE_DIR/fullchain.pem" certs/server.crt
 sudo cp "$LIVE_DIR/privkey.pem"   certs/server.key
 sudo cp "$LIVE_DIR/chain.pem"     certs/ca.crt
+if [ -f /etc/ssl/certs/ISRG_Root_X1.pem ]; then
+  sudo sh -c 'cat /etc/ssl/certs/ISRG_Root_X1.pem >> certs/ca.crt'
+fi
 
 # The EMQX container runs as uid 1000 and must read the private key. certbot
 # writes it 0600 root:root, which makes the broker's TLS listener fail EVERY

@@ -15,6 +15,7 @@ import { Modal } from '../components/ui/Modal';
 import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../components/ui/primitives';
 import { useToast } from '../components/ui/Toast';
 import { api } from '../lib/api';
+import { downloadCsv } from '../lib/csv';
 import { errorMessage } from '../lib/errors';
 
 function categoryMeta(item: AuditLogItem): {
@@ -105,28 +106,19 @@ export function AuditLogPage() {
   }, [logs, category, search]);
 
   const handleExportCsv = () => {
-    const headers = ['id', 'jalali_timestamp', 'action', 'actor', 'slot_name', 'ip_address', 'summary'];
-    const lines = [
-      headers.join(','),
-      ...filteredLogs.map((l) =>
-        [
-          l.id,
-          `"${l.jalali_timestamp}"`,
-          l.action,
-          `"${l.actor_display_name ?? l.actor_username ?? 'system'}"`,
-          `"${l.slot_name ?? ''}"`,
-          l.ip_address ?? '',
-          `"${(l.summary_fa ?? l.action_title_fa ?? '').replace(/"/g, '""')}"`,
-        ].join(','),
-      ),
-    ];
-    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `parsense-audit-${reconcile?.day ?? 'export'}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `parsense-audit-${reconcile?.day ?? 'export'}.csv`,
+      ['id', 'jalali_timestamp', 'action', 'actor', 'slot_name', 'ip_address', 'summary'],
+      filteredLogs.map((l) => [
+        l.id,
+        l.jalali_timestamp,
+        l.action,
+        l.actor_display_name ?? l.actor_username ?? 'system',
+        l.slot_name ?? '',
+        l.ip_address ?? '',
+        l.summary_fa ?? l.action_title_fa ?? '',
+      ]),
+    );
     push({ title: 'خروجی CSV ثبت وقایع آماده شد', detail: `${filteredLogs.length} رخداد`, tone: 'fill' });
   };
 

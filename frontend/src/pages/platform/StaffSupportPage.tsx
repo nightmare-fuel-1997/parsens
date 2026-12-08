@@ -39,12 +39,13 @@ export function StaffSupportPage() {
     setLoading(true);
     try {
       const [sList, oList] = await Promise.all([
-        api<SupportSessionRecord[]>('/platform/support/sessions/'),
-        api<PlatformOrgItem[]>('/platform/orgs/'),
+        api<SupportSessionRecord[]>('/platform/support/sessions/', { usePrimaryAuth: true }),
+        api<PlatformOrgItem[]>('/platform/orgs/', { usePrimaryAuth: true }),
       ]);
       setSessions(sList);
-      setOrgs(oList.filter((o) => o.is_active));
-      setTargetOrgId((prev) => prev || oList[0]?.org_id || '');
+      const activeOrgs = oList.filter((o) => o.is_active);
+      setOrgs(activeOrgs);
+      setTargetOrgId((prev) => prev || activeOrgs[0]?.org_id || '');
     } catch (err) {
       push({ title: 'خطا در دریافت جلسه‌های پشتیبانی', detail: errorMessage(err), tone: 'warn' });
     } finally {

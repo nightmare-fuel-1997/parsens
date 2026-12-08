@@ -21,6 +21,11 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" != "--confirm-destructive" && "${ALLOW_DESTRUCTIVE_DRILL:-0}" != "1" ]]; then
+  echo "REFUSING TO WIPE POSTGRES VOLUME: pass --confirm-destructive or set ALLOW_DESTRUCTIVE_DRILL=1" >&2
+  exit 2
+fi
+
 COMPOSE_BASE="docker compose -p parsense"
 if [[ "${REHEARSAL:-0}" == "1" ]]; then
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml -f docker-compose.rehearsal.yml)
@@ -53,7 +58,7 @@ PRE_COUNTS_FILE="$(mktemp)"
 _count_table() { # $1 = table
   docker exec -i "$CONTAINER" psql -U "$ADMIN_USER" -d "$DB_NAME" -tAc "SELECT count(*) FROM $1;"
 }
-for table in legacy_slug_map daily_report_extras alert_instances; do
+for table in organizations sensor_slots alert_instances; do
   printf '%s=%s\n' "$table" "$(_count_table "$table")" >> "$PRE_COUNTS_FILE"
 done
 cat "$PRE_COUNTS_FILE"
@@ -63,7 +68,7 @@ echo "== 2. force WAL switch so the archive holds EVERYTHING up to now"
 docker exec -i "$CONTAINER" psql -U "$ADMIN_USER" -d "$DB_NAME" -c "SELECT pg_switch_wal();" >/dev/null
 
 TARGET_TS="$(docker exec -i "$CONTAINER" psql -U "$ADMIN_USER" -d "$DB_NAME" -tAc \
-  "SELECT to_char(now(), 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00\"');")"
+  "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00\"');")"
 echo "== 3. recovery target (the instant we will recover TO): $TARGET_TS"
 sleep 3   # let the switched WAL segment reach the archive
 
@@ -131,7 +136,7 @@ if [[ "$MARKER_COUNT" != "0" ]]; then
   exit 1
 fi
 echo "   marker absent: PASS"
-for table in legacy_slug_map daily_report_extras alert_instances; do
+for table in organizations sensor_slots alert_instances; do
   post="$(_count_table "$table")"
   pre="$(grep "^$table=" "$PRE_COUNTS_FILE" | cut -d= -f2)"
   [[ "$post" == "$pre" ]] || { echo "FATAL: $table $pre -> $post (parity broken)"; exit 1; }

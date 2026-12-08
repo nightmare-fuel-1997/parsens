@@ -25,6 +25,7 @@ let refreshing: Promise<string | null> | null = null;
 let authGeneration = 0;
 const clearListeners = new Set<() => void>();
 const expireListeners = new Set<() => void>();
+const scopedExpireListeners = new Set<() => void>();
 
 function readRefresh(): string | null {
   try {
@@ -78,8 +79,17 @@ export const tokens = {
       expireListeners.delete(listener);
     };
   },
+  onScopedExpire(listener: () => void) {
+    scopedExpireListeners.add(listener);
+    return () => {
+      scopedExpireListeners.delete(listener);
+    };
+  },
   async ensureAccess(): Promise<string | null> {
     if (scopedAccess) return scopedAccess;
+    return access ? access : refreshAccess();
+  },
+  async ensurePrimaryAccess(): Promise<string | null> {
     return access ? access : refreshAccess();
   },
   forceRefresh(): Promise<string | null> {
@@ -141,11 +151,13 @@ export interface RequestOptions {
   body?: unknown;
   /** Send the Bearer token (default true). */
   auth?: boolean;
+  /** Force primary staff/user access token instead of an open support/installer session token. */
+  usePrimaryAuth?: boolean;
   signal?: AbortSignal;
 }
 
 export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, signal } = opts;
+  const { method = 'GET', body, auth = true, usePrimaryAuth = false, signal } = opts;
 
   const send = async (token: string | null) => {
     const headers: Record<string, string> = { Accept: 'application/json' };
@@ -172,11 +184,17 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     }
   };
 
-  let token = auth ? await tokens.ensureAccess() : null;
+  const forcePrimary = usePrimaryAuth || path.startsWith('/auth/') || path === '/platform/support/session/';
+  let token = auth ? await (forcePrimary ? tokens.ensurePrimaryAccess() : tokens.ensureAccess()) : null;
   let res = await send(token);
-  if (auth && res.status === 401 && !scopedAccess) {
-    token = await tokens.forceRefresh();
-    if (token) res = await send(token);
+  if (auth && res.status === 401) {
+    if (scopedAccess && !forcePrimary) {
+      scopedAccess = null;
+      scopedExpireListeners.forEach((l) => l());
+    } else {
+      token = await tokens.forceRefresh();
+      if (token) res = await send(token);
+    }
   }
 
   const requestId = res.headers?.get?.('X-Request-ID') ?? null;

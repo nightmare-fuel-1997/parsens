@@ -8,6 +8,7 @@ import { Modal } from '../../components/ui/Modal';
 import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../../components/ui/primitives';
 import { useToast } from '../../components/ui/Toast';
 import { api } from '../../lib/api';
+import { downloadCsv } from '../../lib/csv';
 import { errorMessage } from '../../lib/errors';
 
 const TARGET_LABELS: Record<string, { label: string; tone: PillTone }> = {
@@ -30,7 +31,7 @@ export function StaffAuditPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await api<PlatformAuditLogItem[]>('/platform/audit-logs/');
+      const data = await api<PlatformAuditLogItem[]>('/platform/audit-logs/', { usePrimaryAuth: true });
       setLogs(data);
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -54,28 +55,19 @@ export function StaffAuditPage() {
   }, [logs, targetFilter, search]);
 
   const handleExport = () => {
-    const cols = ['id', 'jalali_timestamp', 'actor', 'action', 'target_type', 'target_id', 'summary'];
-    const lines = [
-      cols.join(','),
-      ...filtered.map((r) =>
-        [
-          r.id,
-          `"${r.jalali_timestamp}"`,
-          `"${r.actor_display_name ?? r.actor_username ?? ''}"`,
-          r.action,
-          r.target_type,
-          r.target_id ?? '',
-          `"${(r.summary_fa ?? '').replace(/"/g, '""')}"`,
-        ].join(','),
-      ),
-    ];
-    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'parsense-platform-audit.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      'parsense-platform-audit.csv',
+      ['id', 'jalali_timestamp', 'actor', 'action', 'target_type', 'target_id', 'summary'],
+      filtered.map((r) => [
+        r.id,
+        r.jalali_timestamp,
+        r.actor_display_name ?? r.actor_username ?? '',
+        r.action,
+        r.target_type,
+        r.target_id ?? '',
+        r.summary_fa ?? '',
+      ]),
+    );
     push({ title: 'خروجی CSV ثبت وقایع پلتفرم آماده شد', detail: `${filtered.length} رویداد`, tone: 'fill' });
   };
 

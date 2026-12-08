@@ -16,12 +16,12 @@ import { ThresholdChart, type ChartPoint, type IndexRange } from '../components/
 import { SlotConfigModal } from '../components/slot/SlotConfigModal';
 import { Button } from '../components/ui/Button';
 import { Icon } from '../components/ui/Icon';
-import { Ltr, Num, Pill, Skeleton, type PillTone } from '../components/ui/primitives';
+import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../components/ui/primitives';
 import { Modal } from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { api, apiDownload, ApiError } from '../lib/api';
 import { errorMessage } from '../lib/errors';
-import { faNum, formatValue } from '../lib/format';
+import { clock, faNum, formatValue } from '../lib/format';
 import { useLive } from '../lib/LiveContext';
 import {
   formatJalaliClock,
@@ -29,9 +29,12 @@ import {
   hasSensorError,
   idKey,
   isAlertActive,
+  isCriticalOrEmergency,
   isSlotFault,
   isSlotOffline,
   isSlotPending,
+  isVelocityAlert,
+  normalizeWsTelemetry,
   sortTelemetryChronological,
 } from '../lib/slotStatus';
 import { ParsenseSocket } from '../lib/ws';
@@ -76,9 +79,13 @@ function statusPill(slot: SensorSlot, alert?: AlertItem): { label: string; tone:
   if (isSlotOffline(slot.provisioning_status)) return { label: 'قطع ارتباط (OFFLINE)', tone: 'ink' };
   if (isSlotPending(slot.provisioning_status)) return { label: 'در انتظار نصب', tone: 'line' };
   if (isSlotFault(slot.provisioning_status)) return { label: 'خطای سنسور', tone: 'warn' };
-  if (alert?.severity === 'CRITICAL') {
-    const tier = alert.escalated_tier3_at ? 'TIER 3' : alert.escalated_tier2_at ? 'TIER 2' : 'هشدار بحرانی';
+  if (alert && isCriticalOrEmergency(alert.severity)) {
+    const baseLabel = alert.severity === 'EMERGENCY' ? 'هشدار اضطراری' : 'هشدار بحرانی';
+    const tier = alert.escalated_tier3_at ? 'TIER 3' : alert.escalated_tier2_at ? 'TIER 2' : baseLabel;
     return { label: tier, tone: 'warn' };
+  }
+  if (alert) {
+    return { label: 'هشدار فعال', tone: 'warn' };
   }
   return { label: 'متصل و پایدار', tone: 'accent' };
 }
@@ -91,6 +98,7 @@ export function SlotDetailPage() {
 
   const [loading, setLoading] = useState(true);
   const [httpError, setHttpError] = useState<403 | 404 | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [slot, setSlot] = useState<SensorSlot | null>(null);
   const [latest, setLatest] = useState<TelemetryPoint | null>(null);
   const [series, setSeries] = useState<TelemetryPoint[]>([]);
@@ -122,6 +130,7 @@ export function SlotDetailPage() {
         return;
       }
       setHttpError(null);
+      setLoadError(null);
       try {
         const loadedSlot = await api<SensorSlot>(`/slots/${slotId}/`, { signal });
         if (signal?.aborted) return;
@@ -158,6 +167,8 @@ export function SlotDetailPage() {
         if (signal?.aborted) return;
         if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
           setHttpError(e.status);
+        } else {
+          setLoadError(errorMessage(e));
         }
       }
     },
@@ -199,19 +210,7 @@ export function SlotDetailPage() {
     if (!slotEntityId || isSlotOffline(slotStatus) || isSlotPending(slotStatus)) return;
     const sock = new ParsenseSocket(`/ws/slots/${slotEntityId}/telemetry`, {
       onMessage: (payload) => {
-        if (payload && typeof payload === 'object' && 'metrics' in payload) {
-          const raw = payload as Partial<TelemetryPoint>;
-          setLatest((prev) => ({
-            server_received_ts: raw.server_received_ts ?? prev?.server_received_ts ?? new Date().toISOString(),
-            device_ts: raw.device_ts ?? prev?.device_ts ?? null,
-            jalali_ts: raw.jalali_ts ?? prev?.jalali_ts ?? '',
-            slot_id: raw.slot_id ?? idKey(slotEntityId),
-            unit_id: raw.unit_id ?? prev?.unit_id ?? null,
-            metrics: raw.metrics ?? prev?.metrics ?? {},
-            sensor_errors: Array.isArray(raw.sensor_errors) ? raw.sensor_errors : [],
-            clock_drift: raw.clock_drift ?? prev?.clock_drift ?? null,
-          }));
-        }
+        setLatest((prev) => normalizeWsTelemetry(payload, prev ?? undefined, idKey(slotEntityId)) ?? prev);
       },
     });
     sock.connect();
@@ -219,7 +218,7 @@ export function SlotDetailPage() {
   }, [slotEntityId, slotStatus]);
 
   const activeAlert = useMemo(
-    () => alerts.find((a) => isAlertActive(a.status)) ?? alerts[0] ?? undefined,
+    () => alerts.find((a) => isAlertActive(a.status)) ?? undefined,
     [alerts],
   );
 
@@ -243,6 +242,28 @@ export function SlotDetailPage() {
 
   if (httpError === 404) return <NotFoundPage embedded />;
   if (httpError === 403) return <ForbiddenPage resourceLabel="این جایگاه پایش" />;
+
+  if (!loading && loadError && !slot) {
+    return (
+      <div className="sd-wrap">
+        <Card style={{ padding: '20px' }}>
+          <h2 style={{ margin: '0 0 8px' }}>خطا در بارگذاری اطلاعات جایگاه</h2>
+          <p className="ps-hint" style={{ margin: '0 0 14px' }}>
+            {loadError}
+          </p>
+          <Button
+            size="sm"
+            onClick={() => {
+              setLoading(true);
+              void loadSlotAll().finally(() => setLoading(false));
+            }}
+          >
+            تلاش مجدد
+          </Button>
+        </Card>
+      </div>
+    );
+  }
 
   if (loading || !slot) {
     return (
@@ -282,7 +303,7 @@ export function SlotDetailPage() {
   const mainGapRanges = findNullRanges(mainPoints);
   const pressureGapRanges = findNullRanges(pressurePoints, 'بدون داده');
   const rocRanges: IndexRange[] =
-    !isOffline && activeAlert?.alert_type === 'ROC_SPIKE' && mainPoints.length >= 6
+    !isOffline && isVelocityAlert(activeAlert?.alert_type) && mainPoints.length >= 6
       ? [{ startIdx: mainPoints.length - 4, endIdx: mainPoints.length - 1, label: 'RoC' }]
       : [];
 
@@ -375,7 +396,7 @@ export function SlotDetailPage() {
               ) : null}
             </Pill>
             <Pill tone={pill.tone}>{pill.label}</Pill>
-            {isOffline ? (
+            {isOffline && offlineSince ? (
               <Pill tone="neutral">
                 قطع از <Ltr>{offlineSince}</Ltr>
               </Pill>
@@ -486,9 +507,17 @@ export function SlotDetailPage() {
             <span>
               <Icon name="clock" size="sm" />{' '}
               {isOffline ? (
-                <>
-                  آخرین خوانش {offlineDuration} پیش (<Ltr>{offlineSince}</Ltr>)
-                </>
+                offlineDuration && offlineSince ? (
+                  <>
+                    آخرین خوانش {offlineDuration} پیش (<Ltr>{offlineSince}</Ltr>)
+                  </>
+                ) : offlineSince ? (
+                  <>
+                    آخرین قطع: <Ltr>{offlineSince}</Ltr>
+                  </>
+                ) : (
+                  'ارتباط با دستگاه برقرار نیست'
+                )
               ) : latest?.jalali_ts ? (
                 <>
                   آخرین ثبت: <Ltr>{latest.jalali_ts}</Ltr>
@@ -513,7 +542,7 @@ export function SlotDetailPage() {
                 </>
               ) : rocCfg.enabled ? (
                 <span className="sd-chip-on-fill">
-                  {activeAlert?.alert_type === 'ROC_SPIKE' ? 'جهش سریع فعال' : 'پایش جهش سریع فعال'}
+                  {isVelocityAlert(activeAlert?.alert_type) ? 'جهش سریع فعال' : 'پایش جهش سریع فعال'}
                 </span>
               ) : null}
             </div>
@@ -738,7 +767,13 @@ export function SlotDetailPage() {
                     <span className="sd-tline-dot sd-tline-dot--warn" />
                     ارتقا به <Ltr>Tier 2</Ltr> (دقیقه ۱۵)
                   </span>
-                  <span>{activeAlert?.escalated_tier2_at ? formatJalaliClock(activeAlert.escalated_tier2_at) : 'در انتظار'}</span>
+                  <span>
+                    {activeAlert?.escalated_tier2_at
+                      ? !Number.isNaN(Date.parse(activeAlert.escalated_tier2_at))
+                        ? clock.format(new Date(activeAlert.escalated_tier2_at))
+                        : formatJalaliClock(activeAlert.escalated_tier2_at)
+                      : 'در انتظار'}
+                  </span>
                 </div>
                 <div className="sd-tline-item">
                   <span className="sd-tline-item__l">

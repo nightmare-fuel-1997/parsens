@@ -54,9 +54,9 @@ export function StaffOrgsPage() {
     setLoadError(null);
     try {
       const [orgList, reqList, sessList] = await Promise.all([
-        api<PlatformOrgItem[]>('/platform/orgs/'),
-        api<InstallationRequest[]>('/provisioning/requests/?status=pending').catch(() => []),
-        api<SupportSessionRecord[]>('/platform/support/sessions/').catch(() => []),
+        api<PlatformOrgItem[]>('/platform/orgs/', { usePrimaryAuth: true }),
+        api<InstallationRequest[]>('/provisioning/requests/?status=pending', { usePrimaryAuth: true }).catch(() => []),
+        api<SupportSessionRecord[]>('/platform/support/sessions/', { usePrimaryAuth: true }).catch(() => []),
       ]);
       setOrgs(orgList);
       setPendingReqs(reqList);

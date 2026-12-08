@@ -34,11 +34,14 @@ import {
   hasSensorError,
   idKey,
   isAlertActive,
+  isCriticalOrEmergency,
   isMuteCurrentlyActive,
   isSlotFault,
   isSlotOffline,
   isSlotOnline,
   isSlotPending,
+  isVelocityAlert,
+  normalizeWsTelemetry,
   sameId,
   sortTelemetryChronological,
 } from '../lib/slotStatus';
@@ -65,7 +68,7 @@ function slotVisualTone(slot: SensorSlot, activeAlert?: AlertItem, isMuted?: boo
   if (isSlotOffline(slot.provisioning_status)) return 'ink';
   if (isSlotPending(slot.provisioning_status)) return 'dashed';
   if (isSlotFault(slot.provisioning_status)) return 'warn';
-  if (activeAlert?.severity === 'CRITICAL') return 'warn';
+  if (isCriticalOrEmergency(activeAlert?.severity)) return 'warn';
   if (isMuted) return 'muted';
   if (activeAlert) return 'accent';
   return 'fill';
@@ -79,8 +82,13 @@ function slotStatusBadge(
   if (isSlotOffline(slot.provisioning_status)) return { label: 'قطع ارتباط', tone: 'ink' };
   if (isSlotPending(slot.provisioning_status)) return { label: 'در انتظار نصب', tone: 'line' };
   if (isSlotFault(slot.provisioning_status)) return { label: 'خطای سنسور', tone: 'warn' };
-  if (activeAlert?.severity === 'CRITICAL') {
-    const tier = activeAlert.escalated_tier3_at ? 'بحرانی (سطح ۳)' : activeAlert.escalated_tier2_at ? 'بحرانی (سطح ۲)' : 'بحرانی';
+  if (isCriticalOrEmergency(activeAlert?.severity)) {
+    const baseLabel = activeAlert?.severity === 'EMERGENCY' ? 'اضطراری' : 'بحرانی';
+    const tier = activeAlert?.escalated_tier3_at
+      ? `${baseLabel} (سطح ۳)`
+      : activeAlert?.escalated_tier2_at
+        ? `${baseLabel} (سطح ۲)`
+        : baseLabel;
     return { label: tier, tone: 'warn' };
   }
   if (activeAlert) return { label: 'هشدار', tone: 'warn' };
@@ -223,25 +231,11 @@ export function DashboardPage() {
 
     const sock = new ParsenseSocket(`/ws/slots/${focusedSlotId}/telemetry`, {
       onMessage: (payload) => {
-        if (payload && typeof payload === 'object' && 'metrics' in payload) {
-          const raw = payload as Partial<TelemetryPoint>;
-          setLatestMap((prev) => {
-            const cur = prev[focusedSlotId];
-            return {
-              ...prev,
-              [focusedSlotId]: {
-                server_received_ts: raw.server_received_ts ?? cur?.server_received_ts ?? new Date().toISOString(),
-                device_ts: raw.device_ts ?? cur?.device_ts ?? null,
-                jalali_ts: raw.jalali_ts ?? cur?.jalali_ts ?? '',
-                slot_id: raw.slot_id ?? focusedSlotId,
-                unit_id: raw.unit_id ?? cur?.unit_id ?? null,
-                metrics: raw.metrics ?? cur?.metrics ?? {},
-                sensor_errors: Array.isArray(raw.sensor_errors) ? raw.sensor_errors : [],
-                clock_drift: raw.clock_drift ?? cur?.clock_drift ?? null,
-              },
-            };
-          });
-        }
+        setLatestMap((prev) => {
+          const normalized = normalizeWsTelemetry(payload, prev[focusedSlotId], focusedSlotId);
+          if (!normalized) return prev;
+          return { ...prev, [focusedSlotId]: normalized };
+        });
       },
     });
     sock.connect();
@@ -305,18 +299,22 @@ export function DashboardPage() {
 
   const bands = useMemo(() => {
     const list: { id: string; title: string; subtitle?: string | null; items: SensorSlot[] }[] = [];
+    const matchedGroupIds = new Set<string>();
     groups.forEach((g) => {
       const items = filteredSlots.filter((s) => sameId(s.group_id, g.id));
       if (items.length > 0) {
+        matchedGroupIds.add(idKey(g.id));
         list.push({ id: idKey(g.id), title: g.name, subtitle: g.description, items });
       }
     });
-    const ungrouped = filteredSlots.filter((s) => s.group_id === null);
+    const ungrouped = filteredSlots.filter(
+      (s) => s.group_id === null || !matchedGroupIds.has(idKey(s.group_id)),
+    );
     if (ungrouped.length > 0) {
       list.push({
         id: '__ungrouped__',
-        title: 'جایگاه‌های مستقل (بدون گروه)',
-        subtitle: 'جایگاه‌های متصل بدون عضویت در گروه مکانی',
+        title: groups.length === 0 ? 'همه جایگاه‌ها' : 'سایر جایگاه‌ها',
+        subtitle: groups.length === 0 ? 'فهرست جایگاه‌های پایش فعال' : 'جایگاه‌های بدون گروه یا خارج از فهرست گروه',
         items: ungrouped,
       });
     }
@@ -344,7 +342,7 @@ export function DashboardPage() {
   }));
   const focusedGapRanges = findNullRanges(focusedChartPoints);
   const focusedRocRanges: IndexRange[] =
-    focusedAlert?.alert_type === 'ROC_SPIKE' && focusedChartPoints.length >= 6
+    isVelocityAlert(focusedAlert?.alert_type) && focusedChartPoints.length >= 6
       ? [{ startIdx: focusedChartPoints.length - 5, endIdx: focusedChartPoints.length - 1, label: 'جهش سریع' }]
       : [];
 
@@ -680,13 +678,13 @@ export function DashboardPage() {
             <span
               className={[
                 'db-cond__badge',
-                focusedAlert?.severity === 'CRITICAL' ? 'db-cond__badge--alert' : '',
+                isCriticalOrEmergency(focusedAlert?.severity) ? 'db-cond__badge--alert' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
             >
               <Icon name={focusedAlert ? 'alert' : 'shield'} size="sm" />
-              {focusedAlert?.alert_type === 'ROC_SPIKE'
+              {isVelocityAlert(focusedAlert?.alert_type)
                 ? 'جهش سریع دما'
                 : focusedAlert
                   ? focusedBadge.label
@@ -706,7 +704,7 @@ export function DashboardPage() {
                     : 'تمام پارامترها در محدوده مجاز'}
             </h3>
             <p className="db-cond__desc">
-              {focusedAlert?.alert_type === 'ROC_SPIKE'
+              {isVelocityAlert(focusedAlert?.alert_type)
                 ? 'پایش هوشمند سرعت تغییر با مهلت ۵۵ ثانیه جهت جلوگیری از هشدار کاذب و ثبت جهش حرارتی واقعی فعال است.'
                 : isSlotOffline(focusedSlot.provisioning_status)
                   ? 'عدم دریافت بسته MQTT از سخت‌افزار؛ آخرین داده ثبت‌شده با خط‌چین حفظ شده و خط قطع هرگز بازسازی نمی‌شود.'
@@ -721,7 +719,15 @@ export function DashboardPage() {
             </div>
             <div className="db-cond__fact">
               <span>تشدید هشدار</span>
-              <strong>{focusedAlert?.escalated_tier2_at ? 'سطح ۲ فعال' : focusedAlert ? 'سطح ۱ فعال' : 'عادی'}</strong>
+              <strong>
+                {focusedAlert?.escalated_tier3_at
+                  ? 'سطح ۳ فعال'
+                  : focusedAlert?.escalated_tier2_at
+                    ? 'سطح ۲ فعال'
+                    : focusedAlert
+                      ? 'سطح ۱ فعال'
+                      : 'عادی'}
+              </strong>
             </div>
           </div>
 

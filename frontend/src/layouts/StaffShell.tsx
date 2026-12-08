@@ -37,6 +37,8 @@ export function StaffShell() {
   const [mfaModalOpen, setMfaModalOpen] = useState(false);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
   const [mfaCode, setMfaCode] = useState('');
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
   const [mfaBusy, setMfaBusy] = useState(false);
   const [mfaError, setMfaError] = useState<string | null>(null);
 
@@ -97,6 +99,8 @@ export function StaffShell() {
     setMfaModalOpen(true);
     setMfaError(null);
     setMfaCode('');
+    setDisablePassword('');
+    setDisableCode('');
     if (!user?.mfa_enabled) {
       setMfaBusy(true);
       try {
@@ -132,12 +136,19 @@ export function StaffShell() {
   };
 
   const handleDisableOwnMfa = async () => {
+    const code = toLatinDigits(disableCode.trim());
+    if (!disablePassword || code.length < 6) {
+      setMfaError('رمز عبور فعلی و کد ۶ رقمی TOTP الزامی است.');
+      return;
+    }
     setMfaBusy(true);
     setMfaError(null);
     try {
-      await disableMfa();
-      push({ title: 'ورود دومرحله‌ای غیرفعال شد', detail: 'ورود بعدی فقط با رمز عبور انجام می‌شود.', tone: 'default' });
+      await disableMfa(disablePassword, code);
+      push({ title: 'ورود دومرحله‌ای غیرفعال شد', detail: 'برای ورود بعدی تنظیم مجدد TOTP انجام می‌شود.', tone: 'default' });
       setMfaModalOpen(false);
+      setDisablePassword('');
+      setDisableCode('');
     } catch (err) {
       setMfaError(errorMessage(err));
     } finally {
@@ -285,14 +296,36 @@ export function StaffShell() {
         {user?.mfa_enabled ? (
           <div className="stack">
             <div className="ps-notice ps-notice--info">
-              ورود دومرحله‌ای با TOTP برای حساب شما <strong>فعال</strong> است. هر زمان بخواهید می‌توانید آن را غیرفعال کنید تا ورود فقط با رمز عبور باشد.
+              ورود دومرحله‌ای با TOTP برای حساب شما <strong>فعال</strong> است. برای غیرفعال‌سازی، رمز عبور فعلی و کد ۶ رقمی زنده را وارد کنید.
             </div>
+            <label className="ps-field">
+              <span className="ps-field__label">رمز عبور فعلی</span>
+              <input
+                type="password"
+                className="ps-input"
+                autoComplete="current-password"
+                value={disablePassword}
+                onChange={(e) => setDisablePassword(e.target.value)}
+                disabled={mfaBusy}
+              />
+            </label>
+            <OtpInput
+              label="کد ۶ رقمی تایید (TOTP)"
+              value={disableCode}
+              onChange={setDisableCode}
+              disabled={mfaBusy}
+            />
             {mfaError ? <div className="ps-notice ps-notice--warn">{mfaError}</div> : null}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <Button variant="ghost" onClick={() => setMfaModalOpen(false)}>
                 بستن
               </Button>
-              <Button variant="line" loading={mfaBusy} onClick={() => void handleDisableOwnMfa()}>
+              <Button
+                variant="line"
+                loading={mfaBusy}
+                disabled={!disablePassword || disableCode.length < 6}
+                onClick={() => void handleDisableOwnMfa()}
+              >
                 غیرفعال‌سازی TOTP
               </Button>
             </div>

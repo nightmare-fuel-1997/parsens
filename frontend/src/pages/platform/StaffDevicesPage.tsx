@@ -8,6 +8,7 @@ import { Modal } from '../../components/ui/Modal';
 import { Card, Ltr, Num, Pill, Skeleton, type PillTone } from '../../components/ui/primitives';
 import { useToast } from '../../components/ui/Toast';
 import { api } from '../../lib/api';
+import { downloadCsv } from '../../lib/csv';
 import { errorMessage } from '../../lib/errors';
 import { faNum } from '../../lib/format';
 
@@ -63,7 +64,9 @@ export function StaffDevicesPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await api<{ units: DeviceUnitItem[]; count: number }>('/platform/devices/units/');
+      const res = await api<{ units: DeviceUnitItem[]; count: number }>('/platform/devices/units/', {
+        usePrimaryAuth: true,
+      });
       setUnits(res.units);
       setSelectedUnitId((prev) =>
         res.units.some((u) => u.unit_id === prev) ? prev : res.units[0]?.unit_id ?? '',
@@ -193,29 +196,20 @@ export function StaffDevicesPage() {
   };
 
   const exportCsv = () => {
-    const cols = ['unit_id', 'hardware_id', 'state', 'org_name', 'slot_name', 'desired_cfg', 'applied_cfg', 'fw'];
-    const lines = [
-      cols.join(','),
-      ...filteredUnits.map((u) =>
-        [
-          u.unit_id,
-          u.hardware_id,
-          u.state,
-          `"${u.org_name ?? ''}"`,
-          `"${u.slot_name ?? ''}"`,
-          u.desired_config_version,
-          u.applied_config_version,
-          u.fw_version ?? '',
-        ].join(','),
-      ),
-    ];
-    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'parsense-device-units.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      'parsense-device-units.csv',
+      ['unit_id', 'hardware_id', 'state', 'org_name', 'slot_name', 'desired_cfg', 'applied_cfg', 'fw'],
+      filteredUnits.map((u) => [
+        u.unit_id,
+        u.hardware_id,
+        u.state,
+        u.org_name ?? '',
+        u.slot_name ?? '',
+        u.desired_config_version,
+        u.applied_config_version,
+        u.fw_version ?? '',
+      ]),
+    );
     push({ title: 'فایل موجودی سخت‌افزار دانلود شد', detail: `${filteredUnits.length} سنسورپک`, tone: 'fill' });
   };
 

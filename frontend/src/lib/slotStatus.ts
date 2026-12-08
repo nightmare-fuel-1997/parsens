@@ -1,9 +1,58 @@
 /** Normalization helpers bridging live Django API enums/IDs and mock fixtures. */
 
+import type { TelemetryPoint } from '../api/types';
 import { jalaliDateTime } from './format';
 
 export function isAlertActive(status?: string | null): boolean {
   return status === 'ACTIVE' || Boolean(status && status.startsWith('ACTIVE_TIER_'));
+}
+
+export function isVelocityAlert(alertType?: string | null): boolean {
+  return alertType === 'VELOCITY_SPIKE' || alertType === 'ROC_SPIKE';
+}
+
+export function isOfflineAlert(alertType?: string | null): boolean {
+  return alertType === 'DEVICE_OFFLINE' || alertType === 'LOS_OFFLINE';
+}
+
+export function isCriticalOrEmergency(severity?: string | null): boolean {
+  return severity === 'CRITICAL' || severity === 'EMERGENCY';
+}
+
+export function isPendingInstallStatus(status?: string | null): boolean {
+  return status === 'PENDING' || status === 'PENDING_REVIEW';
+}
+
+export function normalizeWsTelemetry(
+  payload: unknown,
+  prev: TelemetryPoint | undefined,
+  fallbackSlotId: string,
+): TelemetryPoint | null {
+  if (!payload || typeof payload !== 'object' || !('metrics' in payload)) return null;
+  const raw = payload as Partial<TelemetryPoint> & { ts?: number; err?: string[] };
+  const tsMs = typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts * 1000 : null;
+  const isoTs =
+    raw.server_received_ts ??
+    (tsMs !== null ? new Date(tsMs).toISOString() : prev?.server_received_ts ?? new Date().toISOString());
+  const jalaliTs =
+    raw.jalali_ts ||
+    (tsMs !== null ? jalaliDateTime.format(new Date(tsMs)) : prev?.jalali_ts ?? '');
+  const sensorErrors = Array.isArray(raw.err)
+    ? raw.err
+    : Array.isArray(raw.sensor_errors)
+      ? raw.sensor_errors
+      : (prev?.sensor_errors ?? []);
+
+  return {
+    server_received_ts: isoTs,
+    device_ts: raw.device_ts ?? (tsMs !== null ? isoTs : prev?.device_ts ?? null),
+    jalali_ts: jalaliTs,
+    slot_id: raw.slot_id ?? fallbackSlotId,
+    unit_id: raw.unit_id ?? prev?.unit_id ?? null,
+    metrics: raw.metrics ?? prev?.metrics ?? {},
+    sensor_errors: sensorErrors,
+    clock_drift: raw.clock_drift ?? prev?.clock_drift ?? null,
+  };
 }
 
 export function isMuteCurrentlyActive(

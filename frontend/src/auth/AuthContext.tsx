@@ -32,7 +32,7 @@ interface AuthValue {
   setupMfa(identifier?: string, password?: string): Promise<MfaSetupResponse>;
   confirmMfa(identifier: string, password: string, code: string): Promise<MfaConfirmResponse>;
   confirmOwnMfa(code: string): Promise<MfaConfirmResponse>;
-  disableMfa(): Promise<void>;
+  disableMfa(password: string, code: string): Promise<void>;
   dismissSessionExpired(): void;
   logout(): void;
 }
@@ -248,10 +248,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res;
   }, []);
 
-  const disableMfa = useCallback(async (): Promise<void> => {
+  const disableMfa = useCallback(async (password: string, code: string): Promise<void> => {
     await api('/auth/mfa/disable/', {
       method: 'POST',
-      body: {},
+      body: { password, code },
     });
     setUser((prev) => {
       if (!prev) return prev;

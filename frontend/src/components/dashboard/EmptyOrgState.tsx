@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import type { InstallationRequest } from '../../api/types';
 import { faNum } from '../../lib/format';
+import { isPendingInstallStatus } from '../../lib/slotStatus';
 import { Button } from '../ui/Button';
 import { Icon } from '../ui/Icon';
 import { Card, Ltr, Pill } from '../ui/primitives';
@@ -102,7 +103,7 @@ export function EmptyOrgState({ orgName, requests, canRequestInstall }: EmptyOrg
                 درخواست نصب <Ltr>{latestReq.code ?? latestReq.id}</Ltr>
               </strong>
               <span className="db-req-card__pill">
-                {latestReq.status === 'PENDING_REVIEW' ? 'در انتظار بررسی' : latestReq.status}
+                {isPendingInstallStatus(latestReq.status) ? 'در انتظار بررسی' : latestReq.status}
               </span>
             </div>
             <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.6 }}>

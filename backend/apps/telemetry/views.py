@@ -275,7 +275,9 @@ def slot_telemetry_export(request, slot_id: int):
             return Response({"error": "invalid end timestamp"}, status=400)
         qs = qs.filter(server_received_ts__lte=dt)
 
-    items = list(qs[:5000])
+    raw_items = list(qs[:5001])
+    truncated = len(raw_items) > 5000
+    items = raw_items[:5000]
     has_pressure = "pressure" in (slot.supported_metrics or []) or any(
         "pressure" in (r.metrics or {}) for r in items
     )
@@ -319,6 +321,8 @@ def slot_telemetry_export(request, slot_id: int):
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         resp["Content-Disposition"] = f'attachment; filename="parsense-slot-{slot.id}.xlsx"'
+        resp["X-Export-Limit"] = "5000"
+        resp["X-Export-Truncated"] = "true" if truncated else "false"
         return resp
 
     buf = io.StringIO()
@@ -327,6 +331,8 @@ def slot_telemetry_export(request, slot_id: int):
     writer.writerows([[sanitize_spreadsheet_cell(c) for c in row] for row in rows])
     resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = f'attachment; filename="parsense-slot-{slot.id}.csv"'
+    resp["X-Export-Limit"] = "5000"
+    resp["X-Export-Truncated"] = "true" if truncated else "false"
     return resp
 
 

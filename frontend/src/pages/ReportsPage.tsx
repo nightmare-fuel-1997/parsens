@@ -24,21 +24,12 @@ import { idKey, sameId } from '../lib/slotStatus';
 
 type Granularity = 'daily' | 'hourly' | 'raw';
 type ExportFormat = 'xlsx' | 'csv';
-type ExportColKey = 'jalali' | 'tehran' | 'utc' | 'alerts' | 'drift';
 
 const REPORT_PRESET_LABELS: Record<ReportPreset, string> = {
   today: 'امروز',
   '7d': '۷ روز اخیر',
   '30d': '۳۰ روز اخیر',
 };
-
-const EXPORT_COLUMN_OPTIONS: { key: ExportColKey; label: string; defaultOn: boolean }[] = [
-  { key: 'jalali', label: 'تاریخ شمسی (جلالی)', defaultOn: true },
-  { key: 'tehran', label: 'زمان محلی تهران', defaultOn: true },
-  { key: 'utc', label: 'زمان جهانی (UTC)', defaultOn: true },
-  { key: 'alerts', label: 'رخدادهای هشدار', defaultOn: true },
-  { key: 'drift', label: 'اختلاف ساعت دستگاه', defaultOn: false },
-];
 
 export function ReportsPage() {
   const { user } = useAuth();
@@ -56,13 +47,7 @@ export function ReportsPage() {
   const [summary, setSummary] = useState<ReportSummaryResponse | null>(null);
 
   const [exportFmt, setExportFmt] = useState<ExportFormat>('xlsx');
-  const [cols, setCols] = useState<Record<ExportColKey, boolean>>({
-    jalali: true,
-    tehran: true,
-    utc: true,
-    alerts: true,
-    drift: false,
-  });
+  const [exportSlotId, setExportSlotId] = useState<string>('');
   const [exportBusy, setExportBusy] = useState(false);
   const [recentExports, setRecentExports] = useState<RecentExportItem[]>([]);
 
@@ -103,6 +88,16 @@ export function ReportsPage() {
   }, [slots, isGroupScope, scope]);
 
   useEffect(() => {
+    if (scopedSlots.length === 0) {
+      setExportSlotId('');
+      return;
+    }
+    setExportSlotId((prev) =>
+      scopedSlots.some((s) => sameId(s.id, prev)) ? prev : idKey(scopedSlots[0].id),
+    );
+  }, [scopedSlots]);
+
+  useEffect(() => {
     const ac = new AbortController();
     const params = new URLSearchParams({
       preset,
@@ -134,12 +129,13 @@ export function ReportsPage() {
   const slotRows = summary?.slots ?? [];
   const summaryKpis = summary?.kpis ?? { avg: null, min: null, max: null, alerts: 0 };
 
-  const toggleCol = (key: ExportColKey) => {
-    setCols((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  const selectedExportSlot = useMemo(
+    () => scopedSlots.find((s) => sameId(s.id, exportSlotId)) ?? scopedSlots[0] ?? slots[0],
+    [scopedSlots, exportSlotId, slots],
+  );
 
   const handleDownload = async () => {
-    const targetSlot = scopedSlots[0] ?? slots[0];
+    const targetSlot = selectedExportSlot;
     if (!targetSlot) return;
     setExportBusy(true);
     try {
@@ -152,20 +148,18 @@ export function ReportsPage() {
         `/slots/${targetSlot.id}/telemetry/export/?export_format=${exportFmt}&start=${startIso}`,
         `parsense-report-${targetSlot.code ?? targetSlot.id}-${preset}.${ext}`,
       );
-      const grp = groups.find((g) => sameId(g.id, scope));
-      const scopeName = grp ? grp.name : targetSlot.name;
       setRecentExports((prev) => [
         {
           id: `exp-${Date.now()}`,
           format: exportFmt.toUpperCase() as 'XLSX' | 'CSV',
-          scope_label: `${scopeName} · اکنون`,
+          scope_label: `${targetSlot.name} · اکنون`,
           created_jalali: 'اکنون',
         },
         ...prev.slice(0, 4),
       ]);
       push({
         title: `فایل ${exportFmt.toUpperCase()} آماده شد`,
-        detail: `گزارش شمسی ${scopeName} دانلود شد.`,
+        detail: `گزارش شمسی جایگاه «${targetSlot.name}» دانلود شد.`,
         tone: 'fill',
       });
     } catch (e) {
@@ -468,29 +462,31 @@ export function ReportsPage() {
               </button>
             </div>
 
-            <div className="rp-opt-list">
-              {EXPORT_COLUMN_OPTIONS.map((opt) => {
-                const checked = cols[opt.key];
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    aria-pressed={checked}
-                    className={['rp-opt', checked ? 'is-checked' : ''].filter(Boolean).join(' ')}
-                    onClick={() => toggleCol(opt.key)}
-                  >
-                    <span>{opt.label}</span>
-                    <span className="rp-opt__box" aria-hidden="true">
-                      {checked ? <Icon name="check" size="sm" /> : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {scopedSlots.length > 1 ? (
+              <label className="ps-field">
+                <span className="ps-field__label">جایگاه خروجی</span>
+                <select
+                  className="ps-select"
+                  value={selectedExportSlot ? idKey(selectedExportSlot.id) : ''}
+                  onChange={(e) => setExportSlotId(e.target.value)}
+                >
+                  {scopedSlots.map((s) => (
+                    <option key={s.id} value={idKey(s.id)}>
+                      {s.name} ({s.code ?? s.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
 
-            <Button block loading={exportBusy} onClick={handleDownload}>
+            <p className="ps-hint" style={{ margin: 0, lineHeight: 1.6 }}>
+              ستون‌های خروجی: تاریخ شمسی (جلالی)، زمان تهران، <Ltr>UTC</Ltr>، دما، رطوبت، فشار (در صورت وجود)، خطای سنسور و اختلاف ساعت.
+            </p>
+
+            <Button block loading={exportBusy} disabled={!selectedExportSlot} onClick={handleDownload}>
               <Icon name="download" size="sm" />
               دریافت فایل <Ltr>{exportFmt.toUpperCase()}</Ltr>
+              {selectedExportSlot ? ` · ${selectedExportSlot.name}` : ''}
             </Button>
 
             <p className="ps-hint" style={{ margin: 0, lineHeight: 1.6 }}>

@@ -127,14 +127,15 @@ def _slot_out(slot: SensorSlot) -> dict:
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def groups_collection(request):
-    org_id, roles, _ = _org_and_roles(request)
+    org_id, roles, claims = _org_and_roles(request)
     if not org_id:
         return Response({"error": "no active org"}, status=403)
 
     if request.method == "GET":
-        if not roles:
+        is_staff_sess = _has_staff_session(request, claims)
+        if not roles and not is_staff_sess:
             return Response({"error": "forbidden"}, status=403)
-        qs = scoped_groups(request.user, org_id)
+        qs = None if is_staff_sess else scoped_groups(request.user, org_id)
         if qs is None:
             qs = SensorGroup.objects.filter(org_id=org_id)
         qs = qs.annotate(slot_count=Count("slots")).order_by("name", "id")

@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setPendingStaffAuth, peekPendingStaffAuth, clearPendingStaffAuth } from '../src/auth/pendingStaffAuth.ts';
 import { isAlertActive, isMuteCurrentlyActive } from '../src/lib/slotStatus.ts';
+import { sanitizeCsvCell } from '../src/lib/csv.ts';
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 
@@ -64,4 +65,13 @@ test('Export requests use export_format= and ISO start= query params', () => {
   assert.equal(reports.includes('&range=${preset}'), false);
   assert.match(slotDetail, /telemetry\/export\/\?export_format=csv&start=/);
   assert.match(alerts, /alerts\/export\/\?export_format=csv/);
+});
+
+test('sanitizeCsvCell prevents formula injection and escapes quotes cleanly', () => {
+  assert.equal(sanitizeCsvCell('=cmd|calc'), "'=cmd|calc");
+  assert.equal(sanitizeCsvCell('  +SUM(A1:A2)'), "'  +SUM(A1:A2)");
+  assert.equal(sanitizeCsvCell('-10+2'), "'-10+2");
+  assert.equal(sanitizeCsvCell('@HYPERLINK("x")'), `"'@HYPERLINK(""x"")"`);
+  assert.equal(sanitizeCsvCell('سالن "شمال", ۱'), `"سالن ""شمال"", ۱"`);
+  assert.equal(sanitizeCsvCell('۲۴.۵'), '۲۴.۵');
 });

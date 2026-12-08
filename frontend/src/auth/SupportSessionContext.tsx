@@ -74,6 +74,19 @@ export function SupportSessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => tokens.onClear(() => setSession(null)), []);
 
+  useEffect(
+    () =>
+      tokens.onScopedExpire(() => {
+        try {
+          sessionStorage.removeItem(STORAGE_KEY);
+        } catch {
+          /* ignore */
+        }
+        setSession(null);
+      }),
+    [],
+  );
+
   const persist = useCallback((next: SupportSessionInfo | null) => {
     setSession(next);
     tokens.setScopedAccess(next?.accessToken ?? null);

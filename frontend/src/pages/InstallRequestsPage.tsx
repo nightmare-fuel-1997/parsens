@@ -18,6 +18,7 @@ import { Stepper, type StepItem } from '../components/ui/Stepper';
 import { api } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { useLive } from '../lib/LiveContext';
+import { isPendingInstallStatus } from '../lib/slotStatus';
 
 function statusMeta(req: InstallationRequest): { label: string; tone: PillTone; rail: RailTone } {
   switch (req.status) {
@@ -29,6 +30,7 @@ function statusMeta(req: InstallationRequest): { label: string; tone: PillTone; 
       };
     case 'APPROVED':
       return { label: 'تأیید شده', tone: 'accent', rail: 'accent' };
+    case 'PENDING':
     case 'PENDING_REVIEW':
       return { label: 'در انتظار بررسی', tone: 'warn', rail: 'warn' };
     case 'COMPLETED':
@@ -44,6 +46,7 @@ function statusMeta(req: InstallationRequest): { label: string; tone: PillTone; 
 
 function stepIndexFor(req: InstallationRequest): number {
   switch (req.status) {
+    case 'PENDING':
     case 'PENDING_REVIEW':
       return 1;
     case 'APPROVED':
@@ -133,7 +136,9 @@ export function InstallRequestsPage() {
       setAudits(audList);
       setSelectedId((prev) => {
         if (prev && reqs.some((r) => r.id === prev)) return prev;
-        const active = reqs.find((r) => ['SCHEDULED', 'APPROVED', 'PENDING_REVIEW'].includes(r.status));
+        const active = reqs.find((r) =>
+          ['SCHEDULED', 'APPROVED', 'PENDING', 'PENDING_REVIEW'].includes(r.status),
+        );
         return active?.id ?? reqs[0]?.id ?? null;
       });
     } catch (err) {
@@ -160,16 +165,20 @@ export function InstallRequestsPage() {
     }
   }, [selectedReq?.id, selectedReq?.session_active, selectedReq?.session_remaining_sec]);
 
+  const countdownRunning = Boolean(selectedReq?.session_active) && remainingSec > 0;
   useEffect(() => {
-    if (!selectedReq?.session_active || remainingSec <= 0) return;
+    if (!countdownRunning) return;
     const id = window.setInterval(() => {
       setRemainingSec((s) => (s > 0 ? s - 1 : 0));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [selectedReq?.session_active, remainingSec]);
+  }, [countdownRunning]);
 
   const activeCount = useMemo(
-    () => requests.filter((r) => ['PENDING_REVIEW', 'APPROVED', 'SCHEDULED'].includes(r.status)).length,
+    () =>
+      requests.filter(
+        (r) => isPendingInstallStatus(r.status) || ['APPROVED', 'SCHEDULED'].includes(r.status),
+      ).length,
     [requests],
   );
 

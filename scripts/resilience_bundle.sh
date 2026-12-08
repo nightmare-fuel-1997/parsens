@@ -3,6 +3,10 @@
 # C1 application-running-under-supervision
 # C2 boot-persistence-confirmed
 set -uo pipefail
+if [[ "${1:-}" != "--confirm-destructive" && "${ALLOW_DESTRUCTIVE_DRILL:-0}" != "1" ]]; then
+  echo "REFUSING TO KILL LIVE DAPHNE: pass --confirm-destructive or set ALLOW_DESTRUCTIVE_DRILL=1" >&2
+  exit 2
+fi
 {
 echo "### C1: running-under-supervision"
 echo "docker_service_enabled=$(systemctl is-enabled docker 2>&1)"

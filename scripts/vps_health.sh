@@ -52,9 +52,12 @@ fi
 
 HEAD "2. containers"
 expected="parsense-postgres parsense-redis parsense-daphne parsense-celery-worker parsense-celery-beat parsense-nginx parsense-emqx parsense-subscriber-01 parsense-subscriber-02"
+if docker ps -a --format '{{.Names}}' | grep -qx parsense-frontend; then
+  expected="$expected parsense-frontend"
+fi
 for c in $expected; do
-  s=$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)
-  if [ "$s" = "healthy" ]; then R "$c" "healthy";
+  s=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c" 2>/dev/null || echo missing)
+  if [ "$s" = "healthy" ] || [ "$s" = "running" ]; then R "$c" "$s";
   elif [ "$s" = "missing" ]; then PROBLEM "$c" "not running";
   else PROBLEM "$c" "$s"; fi
 done
@@ -65,12 +68,12 @@ code=$(curl -sk -m 8 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/v1/hea
 code80=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/healthz || echo 000)
 [ "$code80" = "200" ] && R "http://127.0.0.1/healthz" "200" || PROBLEM "nginx healthz" "HTTP $code80"
 body=$(curl -sk -m 8 https://127.0.0.1/api/v1/health/ 2>/dev/null | head -c 200)
-case "$body" in *'"status":"healthy"'*) R "api status" "healthy";; *) PROBLEM "api status" "unexpected body: ${body:0:80}";; esac
-case "$body" in *'"database":{"status":"ok"'*) : ;; *) PROBLEM "database probe" "not ok in /api/v1/health/";; esac
-case "$body" in *'"redis":{"status":"ok"'*) : ;; *) PROBLEM "redis probe" "not ok in /api/v1/health/";; esac
+case "$body" in *'"status":"ok"'*) R "api status" "ok";; *) PROBLEM "api status" "unexpected body: ${body:0:80}";; esac
+case "$body" in *'"db":"ok"'*) : ;; *) PROBLEM "database probe" "not ok in /api/v1/health/";; esac
+case "$body" in *'"redis":"ok"'*) : ;; *) PROBLEM "redis probe" "not ok in /api/v1/health/";; esac
 
 HEAD "4. database"
-P() { docker exec -e PGPASSWORD="***" parsense-postgres psql -U "$POSTGRES_ADMIN_USER" -d "$DATABASE_NAME" -tAc "$1" 2>&1; }
+P() { docker exec -e PGPASSWORD="${POSTGRES_ADMIN_PASSWORD:-}" parsense-postgres psql -U "$POSTGRES_ADMIN_USER" -d "$DATABASE_NAME" -tAc "$1" 2>&1; }
 t=$(P "select count(*) from information_schema.tables where table_schema='public';")
 [ "${t:-0}" -gt 50 ] 2>/dev/null && R "public tables" "$t" || PROBLEM "public tables" "${t:-?} (migrate not finished?)"
 p=$(P "select count(*) from pg_policies where schemaname='public';")
@@ -78,9 +81,9 @@ p=$(P "select count(*) from pg_policies where schemaname='public';")
 s=$(P "select count(*) from mqtt_device_credentials where username like 'subscriber%';")
 [ "${s:-0}" -ge 2 ] 2>/dev/null && R "subscriber accounts" "$s" || PROBLEM "subscriber accounts" "${s:-?} (run scripts/prod_bootstrap.sh)"
 for role in "$POSTGRES_ADMIN_USER"; do
-  if docker exec -e PGPASSWORD="***" parsense-postgres psql -U "$role" -d "$DATABASE_NAME" -tAc 'select 1' >/dev/null 2>&1; then R "admin role login" "ok"; else PROBLEM "admin role login" "failed"; fi
+  if docker exec -e PGPASSWORD="${POSTGRES_ADMIN_PASSWORD:-}" parsense-postgres psql -U "$role" -d "$DATABASE_NAME" -tAc 'select 1' >/dev/null 2>&1; then R "admin role login" "ok"; else PROBLEM "admin role login" "failed"; fi
 done
-if docker exec -e PGPASSWORD="***" parsense-postgres psql -U "${DATABASE_USER:-parsense_app}" -d "$DATABASE_NAME" -tAc 'select 1' >/dev/null 2>&1; then R "app role login" "ok"; else PROBLEM "app role login" "failed"; fi
+if docker exec -e PGPASSWORD="${DATABASE_PASSWORD:-}" parsense-postgres psql -U "${DATABASE_USER:-parsense_app}" -d "$DATABASE_NAME" -tAc 'select 1' >/dev/null 2>&1; then R "app role login" "ok"; else PROBLEM "app role login" "failed"; fi
 
 HEAD "5. redis"
 if docker exec parsense-redis redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then R "redis AUTH + PING" "PONG"; else PROBLEM "redis" "AUTH/PING failed"; fi

@@ -127,5 +127,5 @@ services:
       - sh
       - -c
       - >-
-        pytest tests/test_provisioning_and_hw_swap.py tests/test_mqtt_protocol_and_1500b_budget.py -v
+        pytest tests/test_provisioning_and_commands.py tests/test_devices_and_swap.py tests/test_mqtt_protocol_and_1500b_budget.py -v
         --no-cov -p no:cacheprovider --tb=short

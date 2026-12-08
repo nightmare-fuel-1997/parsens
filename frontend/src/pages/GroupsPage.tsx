@@ -31,6 +31,7 @@ import {
   isSlotOnline,
   isSlotPending,
   isSlotSuspended,
+  isVelocityAlert,
   sameId,
 } from '../lib/slotStatus';
 
@@ -50,7 +51,7 @@ function slotStatusMeta(
   if (isSlotFault(slot.provisioning_status)) {
     return { label: 'خطای سنسور', tone: 'warn', rail: 'warn', hwSub: 'متصل · خطای سنسور' };
   }
-  if (alert?.alert_type === 'ROC_SPIKE') {
+  if (isVelocityAlert(alert?.alert_type)) {
     return { label: 'جهش سریع', tone: 'alert', rail: 'fill', hwSub: 'متصل و فعال' };
   }
   if (alert) {

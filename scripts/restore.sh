@@ -73,12 +73,16 @@ fi
 
 echo "==> restore $DUMP  ->  database '$TARGET' (container $CONTAINER, user $ADMIN_USER)"
 
+if [[ ! "$TARGET" =~ ^[a-zA-Z0-9_]+$ ]]; then
+  die "invalid target database name '$TARGET' (allowed: [a-zA-Z0-9_]+)"
+fi
+
 # 1. fresh target
 if docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d postgres -tAc \
      "SELECT 1 FROM pg_database WHERE datname='$TARGET';" | grep -q 1; then
   [[ "$FORCE" == "--force" ]] || die "database '$TARGET' already exists (use --force to drop it)"
   echo "==> dropping existing '$TARGET' (--force)"
-  docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d postgres -c "DROP DATABASE \"$TARGET\";" >/dev/null \
+  docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d postgres -c "DROP DATABASE \"$TARGET\" WITH (FORCE);" >/dev/null \
     || die "could not drop $TARGET"
 fi
 docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d postgres -c "CREATE DATABASE \"$TARGET\";" >/dev/null \
@@ -102,7 +106,7 @@ RC=$?
 # 4. always run the post hook — it repairs the catalog state the restore left
 docker exec "$CONTAINER" psql -U "$ADMIN_USER" -d "$TARGET" -qtA \
   -c "SELECT timescaledb_post_restore();" >/dev/null \
-  || echo "!! timescaledb_post_restore() failed — investigate before trusting this DB" >&2
+  || die "timescaledb_post_restore() failed — investigate before trusting this DB"
 
 if [[ $RC -ne 0 ]]; then
   echo "!! pg_restore exited $RC — errors:" >&2

@@ -24,7 +24,15 @@ import { api, apiDownload } from '../lib/api';
 import { errorMessage } from '../lib/errors';
 import { faNum } from '../lib/format';
 import { useLive } from '../lib/LiveContext';
-import { formatMuteEnd, idKey, isAlertActive, sameId } from '../lib/slotStatus';
+import {
+  formatMuteEnd,
+  idKey,
+  isAlertActive,
+  isCriticalOrEmergency,
+  isOfflineAlert,
+  isVelocityAlert,
+  sameId,
+} from '../lib/slotStatus';
 
 const TEHRAN_DAY_KEY = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Tehran',
@@ -49,10 +57,10 @@ function alertTypeBadge(alert: AlertItem): { label: string; tone: PillTone; rail
   if (alert.status === 'ACKNOWLEDGED') {
     return { label: 'تأییدشده', tone: 'warn', rail: 'accent' };
   }
-  if (alert.alert_type === 'LOS_OFFLINE') {
+  if (isOfflineAlert(alert.alert_type)) {
     return { label: 'قطع ارتباط دستگاه', tone: 'ink', rail: 'ink' };
   }
-  if (alert.alert_type === 'ROC_SPIKE') {
+  if (isVelocityAlert(alert.alert_type)) {
     return { label: 'جهش سریع', tone: 'alert', rail: 'fill' };
   }
   if (alert.alert_type === 'LIVE_LOCKOUT') {
@@ -60,6 +68,9 @@ function alertTypeBadge(alert: AlertItem): { label: string; tone: PillTone; rail
   }
   if (alert.alert_type === 'SENSOR_FAULT' || alert.severity === 'WARNING') {
     return { label: 'خطای سنسور', tone: 'warn', rail: 'warn' };
+  }
+  if (alert.escalated_tier3_at) {
+    return { label: 'هشدار سطح ۳', tone: 'alert', rail: 'fill' };
   }
   if (alert.escalated_tier2_at) {
     return { label: 'هشدار سطح ۲', tone: 'alert', rail: 'fill' };
@@ -154,7 +165,8 @@ export function AlertsPage() {
       if (statusTab !== 'ALL') {
         if (statusTab === 'ACTIVE' ? !isAlertActive(a.status) : a.status !== statusTab) return false;
       }
-      if (sevFilter !== 'ALL' && a.severity !== sevFilter) return false;
+      if (sevFilter === 'CRITICAL' && !isCriticalOrEmergency(a.severity)) return false;
+      if (sevFilter === 'WARNING' && a.severity !== 'WARNING') return false;
       return true;
     });
   }, [alerts, statusTab, sevFilter]);
@@ -474,13 +486,15 @@ export function AlertsPage() {
                           ثبت: <Ltr>{alert.jalali_triggered_at}</Ltr>
                         </span>
                         <span>
-                          {alert.escalated_tier2_at
-                            ? 'ارتقا یافته به سطح ۲'
-                            : alert.status === 'ACKNOWLEDGED'
-                              ? `تأیید: ${alert.acknowledged_by ?? 'اپراتور'}`
-                              : alert.status === 'RESOLVED'
-                                ? 'مختومه شده'
-                                : 'سطح ۱ · در انتظار پیگیری'}
+                          {alert.escalated_tier3_at
+                            ? 'ارتقا یافته به سطح ۳'
+                            : alert.escalated_tier2_at
+                              ? 'ارتقا یافته به سطح ۲'
+                              : alert.status === 'ACKNOWLEDGED'
+                                ? `تأیید: ${alert.acknowledged_by ?? 'اپراتور'}`
+                                : alert.status === 'RESOLVED'
+                                  ? 'مختومه شده'
+                                  : 'سطح ۱ · در انتظار پیگیری'}
                         </span>
                       </div>
 

@@ -22,6 +22,11 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" != "--confirm-destructive" && "${ALLOW_DESTRUCTIVE_DRILL:-0}" != "1" ]]; then
+  echo "REFUSING TO WIPE REDIS VOLUME: pass --confirm-destructive or set ALLOW_DESTRUCTIVE_DRILL=1" >&2
+  exit 2
+fi
+
 COMPOSE_BASE="docker compose -p parsense"
 if [[ "${REHEARSAL:-0}" == "1" ]]; then
   COMPOSE_FILE_ARGS=(-f docker-compose.prod.yml -f docker-compose.rehearsal.yml)

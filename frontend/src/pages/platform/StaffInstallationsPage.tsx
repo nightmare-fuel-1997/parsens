@@ -12,6 +12,7 @@ import { useToast } from '../../components/ui/Toast';
 import { api, tokens } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import { useLive } from '../../lib/LiveContext';
+import { isPendingInstallStatus } from '../../lib/slotStatus';
 
 type TabMode = 'requests' | 'jobs';
 
@@ -80,8 +81,8 @@ export function StaffInstallationsPage() {
     setLoadError(null);
     try {
       const [reqs, jobList] = await Promise.all([
-        api<(InstallationRequest & { org_name?: string })[]>('/provisioning/requests/'),
-        api<InstallationJobItem[]>('/provisioning/jobs/'),
+        api<(InstallationRequest & { org_name?: string })[]>('/provisioning/requests/', { usePrimaryAuth: true }),
+        api<InstallationJobItem[]>('/provisioning/jobs/', { usePrimaryAuth: true }),
       ]);
       setRequests(reqs);
       setJobs(jobList);
@@ -425,11 +426,11 @@ export function StaffInstallationsPage() {
                     <span className="ps-hint">
                       تعداد: <Num value={r.requested_slot_count} digits={0} /> جایگاه · {r.created_jalali}
                     </span>
-                    {r.status === 'PENDING_REVIEW' ? (
+                    {isPendingInstallStatus(r.status) ? (
                       <Button
                         variant="primary"
                         size="sm"
-                        locked={!perms.canManageInstallations}
+                        locked={!perms.canReviewInstallRequests}
                         onClick={() => {
                           setDecision('approve');
                           setReviewTarget(r);
