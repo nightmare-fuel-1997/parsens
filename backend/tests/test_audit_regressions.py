@@ -48,8 +48,12 @@ def test_scoped_user_isolation_slots_groups_mutes_audit_reconciliation(
     op = user_factory(org=org, role="operator", username="iso_op")
     grp1 = SensorGroup.objects.create(org=org, name="Zone 1")
     grp2 = SensorGroup.objects.create(org=org, name="Zone 2")
-    slot1 = SensorSlot.objects.create(org=org, group=grp1, name="Slot 1")
-    slot2 = SensorSlot.objects.create(org=org, group=grp2, name="Slot 2")
+    slot1 = SensorSlot.objects.create(
+        org=org, group=grp1, name="Slot 1", provisioning_status="PROVISIONED"
+    )
+    slot2 = SensorSlot.objects.create(
+        org=org, group=grp2, name="Slot 2", provisioning_status="PROVISIONED"
+    )
 
     AccountRoleScope.objects.create(org=org, user=op, group=grp1, role="operator")
     now = timezone.now()
@@ -93,7 +97,14 @@ def test_scoped_user_isolation_slots_groups_mutes_audit_reconciliation(
     assert {item["action"] for item in log_items} == {"A1"}
 
     recon_res = api_client.get("/api/v1/reconciliation/", **h)
-    assert recon_res.status_code == 403
+    assert recon_res.status_code == 200
+    assert recon_res.json()["provisioned_slots"] == 1
+
+    owner_recon = api_client.get(
+        "/api/v1/reconciliation/", **auth_headers_for(owner, org=org, roles=["owner"])
+    )
+    assert owner_recon.status_code == 200
+    assert owner_recon.json()["provisioned_slots"] == 2
 
 
 @pytest.mark.django_db
