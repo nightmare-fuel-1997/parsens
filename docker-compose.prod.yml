@@ -1,11 +1,18 @@
 # Parsense v1.0 production stack — single image, four runtime commands
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   nginx:
     image: nginx:1.25-alpine
     container_name: parsense-nginx
     mem_limit: 128m
     stop_grace_period: 10s
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
@@ -14,6 +21,7 @@ services:
       - ./certs:/etc/nginx/certs:ro
       - ./certbot-www:/var/www/certbot
       - static_volume:/static
+      - media_volume:/media:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/healthz || exit 1"]
       interval: 30s
@@ -29,6 +37,7 @@ services:
     container_name: parsense-emqx
     mem_limit: 1g
     stop_grace_period: 60s
+    logging: *default-logging
     ports:
       - "8883:8883"
       # Year 1: STM32 + 4G sensor packs connect over :1883 (controllable via EMQX_TCP_BIND)
@@ -68,6 +77,7 @@ services:
     container_name: parsense-redis
     mem_limit: 2g
     stop_grace_period: 30s
+    logging: *default-logging
     command: redis-server /usr/local/etc/redis/redis.conf --requirepass ${REDIS_PASSWORD}
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
@@ -87,6 +97,7 @@ services:
     container_name: parsense-postgres
     mem_limit: 1200m
     stop_grace_period: 120s
+    logging: *default-logging
     environment:
       POSTGRES_DB: "${DATABASE_NAME}"
       POSTGRES_USER: "${POSTGRES_ADMIN_USER}"
@@ -114,13 +125,14 @@ services:
     container_name: parsense-daphne
     mem_limit: 1g
     stop_grace_period: 30s
+    logging: *default-logging
     command: daphne -b 0.0.0.0 -p 8000 config.asgi:application
     environment:
       DJANGO_SETTINGS_MODULE: "config.settings.production"
       DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
       DJANGO_DEBUG: "${DJANGO_DEBUG:-False}"
       DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
-      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${DATABASE_BYPASS_USER:-parsense_bypass}:${DATABASE_BYPASS_PASSWORD:-${POSTGRES_ADMIN_PASSWORD}}@postgres:5432/${DATABASE_NAME}"
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
       EMQX_HOST: "emqx"
       EMQX_API_URL: "http://emqx:18083"
@@ -170,6 +182,7 @@ services:
     container_name: parsense-subscriber-01
     mem_limit: 512m
     stop_grace_period: 30s
+    logging: *default-logging
     command: python -m parsense.subscriber
     environment:
       SUBSCRIBER_CLIENT_ID: "subscriber-01"
@@ -184,7 +197,7 @@ services:
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
       DJANGO_SETTINGS_MODULE: "config.settings.production"
       DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
-      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${DATABASE_BYPASS_USER:-parsense_bypass}:${DATABASE_BYPASS_PASSWORD:-${POSTGRES_ADMIN_PASSWORD}}@postgres:5432/${DATABASE_NAME}"
       DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
       DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
       PARSENSE_ENV: "${PARSENSE_ENV:-production}"
@@ -216,6 +229,7 @@ services:
     container_name: parsense-subscriber-02
     mem_limit: 512m
     stop_grace_period: 30s
+    logging: *default-logging
     command: python -m parsense.subscriber
     environment:
       SUBSCRIBER_CLIENT_ID: "subscriber-02"
@@ -230,7 +244,7 @@ services:
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
       DJANGO_SETTINGS_MODULE: "config.settings.production"
       DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
-      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${DATABASE_BYPASS_USER:-parsense_bypass}:${DATABASE_BYPASS_PASSWORD:-${POSTGRES_ADMIN_PASSWORD}}@postgres:5432/${DATABASE_NAME}"
       DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
       DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
       PARSENSE_ENV: "${PARSENSE_ENV:-production}"
@@ -262,13 +276,14 @@ services:
     container_name: parsense-celery-worker
     mem_limit: 2g
     stop_grace_period: 60s
+    logging: *default-logging
     command: celery -A config worker -l info --concurrency=2 -Q celery,telemetry_realtime,alerts,provisioning,audit,notifications
     environment:
       DJANGO_SETTINGS_MODULE: "config.settings.production"
       DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS}"
       DJANGO_DEBUG: "${DJANGO_DEBUG:-False}"
       DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME}"
-      DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
+      DATABASE_ADMIN_URL: "postgres://${DATABASE_BYPASS_USER:-parsense_bypass}:${DATABASE_BYPASS_PASSWORD:-${POSTGRES_ADMIN_PASSWORD}}@postgres:5432/${DATABASE_NAME}"
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
       DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
       MQTT_HOST: "emqx"
@@ -310,6 +325,7 @@ services:
     container_name: parsense-celery-beat
     mem_limit: 256m
     stop_grace_period: 30s
+    logging: *default-logging
     command: celery -A config beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     environment:
       DJANGO_SETTINGS_MODULE: "config.settings.production"

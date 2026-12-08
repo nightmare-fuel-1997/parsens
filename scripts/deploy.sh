@@ -32,6 +32,7 @@ COMPOSE=(-p parsense --env-file .env -f docker-compose.prod.yml)
 [[ -f docker-compose.vps.yml ]] && COMPOSE+=(-f docker-compose.vps.yml)
 [[ "${REHEARSAL:-0}" == "1" && -f docker-compose.rehearsal.yml ]] && COMPOSE+=(-f docker-compose.rehearsal.yml)
 APP_SERVICES=(daphne celery-worker celery-beat subscriber-01 subscriber-02)
+[[ -f docker-compose.vps.yml ]] && APP_SERVICES+=(frontend)
 # Tag-driven deploys never rebuild implicitly: the image for $TAG must already
 # exist (built and tagged by the release step). A missing tag fails fast here
 # and the rollback path below takes over, instead of silently rebuilding from
@@ -47,6 +48,7 @@ UP_FLAGS=(--no-build --no-deps)
 ALL_CONTAINERS=(parsense-nginx parsense-emqx parsense-redis parsense-postgres
                 parsense-daphne parsense-celery-worker parsense-celery-beat
                 parsense-subscriber-01 parsense-subscriber-02)
+[[ -f docker-compose.vps.yml ]] && ALL_CONTAINERS+=(parsense-frontend)
 
 STATE_FILE=".deploy_tag"
 PREV=""
@@ -72,13 +74,9 @@ gate() {  # wait up to 120s for every container to report healthy
 }
 
 reload_nginx() {
-  # BUG-14 (QA 17.10 / 19.1, live on VPS 82.115.17.252): nginx resolves the
-  # static `upstream daphne_cluster` DNS ONCE at config load. Any `up -d`
-  # that recreates the app containers hands them NEW IPs while nginx keeps
-  # proxying to the dead address — every API/WS request 502s indefinitely —
-  # and the container health gate above stays GREEN the whole time (each
-  # container really is healthy). Reload after every up -d so nginx
-  # re-resolves.
+  # BUG-14: nginx resolves the static `upstream daphne_cluster` DNS ONCE at config load.
+  # Any `up -d` that recreates app containers hands them NEW IPs while nginx keeps proxying
+  # to the dead address unless reloaded.
   # Always returns 0: a reload hiccup must never mask the deploy result.
   # فارسی: بعد از هر up -d، nginx ریلود میشود تا آدرسِ تازهٔ کانتینرها را
   # حل کند؛ وگرنه ترافیک API/WS تا ابد 502 میدهد.
@@ -102,7 +100,7 @@ reload_nginx   # BUG-14: re-resolve the app containers' new IPs
 
 if gate; then
   echo "$TAG" > "$STATE_FILE"
-  echo "==> OK: all 9 containers healthy on tag $TAG"
+  echo "==> OK: all ${#ALL_CONTAINERS[@]} containers healthy on tag $TAG"
   exit 0
 fi
 

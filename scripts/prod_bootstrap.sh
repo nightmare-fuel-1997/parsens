@@ -27,17 +27,36 @@ COMPOSE_OVERRIDE="${COMPOSE_OVERRIDE:--f docker-compose.vps.yml}"
 COMPOSE="docker compose -p parsense -f docker-compose.prod.yml $COMPOSE_OVERRIDE"
 PSQL="$COMPOSE exec -T postgres psql -U $POSTGRES_ADMIN_USER -d $DATABASE_NAME -v ON_ERROR_STOP=1"
 
-echo "== 1. role passwords (from .env, never hardcoded)"
-$PSQL -c "ALTER ROLE parsense_app PASSWORD '$DATABASE_PASSWORD';"
-$PSQL -c "ALTER ROLE emqx_auth PASSWORD '$EMQX_DB_PASSWORD';"
-$PSQL -c "ALTER ROLE parsense_exporter PASSWORD '$POSTGRES_EXPORTER_PASSWORD';"
+BYPASS_USER="${DATABASE_BYPASS_USER:-parsense_bypass}"
+BYPASS_PASSWORD="${DATABASE_BYPASS_PASSWORD:-$POSTGRES_ADMIN_PASSWORD}"
+
+echo "== 1. ensure non-superuser bypass role & passwords (parameterized psql)"
+$PSQL <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parsense_bypass') THEN
+    CREATE ROLE parsense_bypass LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+  END IF;
+END
+$$;
+SQL
+$PSQL \
+  -v app_pw="$DATABASE_PASSWORD" \
+  -v bypass_role="$BYPASS_USER" \
+  -v bypass_pw="$BYPASS_PASSWORD" \
+  -v emqx_pw="$EMQX_DB_PASSWORD" \
+  -v exp_pw="$POSTGRES_EXPORTER_PASSWORD" <<'SQL'
+SELECT format('ALTER ROLE parsense_app WITH PASSWORD %L', :'app_pw') \gexec
+SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS PASSWORD %L', :'bypass_role', :'bypass_pw') \gexec
+SELECT format('ALTER ROLE emqx_auth WITH PASSWORD %L', :'emqx_pw') \gexec
+SELECT format('ALTER ROLE parsense_exporter WITH PASSWORD %L', :'exp_pw') \gexec
+SQL
 
 echo "== 2. grants (tables were created by migrations, after initdb)"
-$PSQL -c "GRANT USAGE ON SCHEMA public TO parsense_app, emqx_auth, parsense_exporter;"
-$PSQL -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app;"
-$PSQL -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app;"
-# BUG-25 (VPS 2026-09-16/17, live on 82.115.17.252): migrations have not run
-# on a FRESH volume yet, so the mqtt tables do not exist and an unconditional
+$PSQL -c "GRANT USAGE ON SCHEMA public TO parsense_app, parsense_bypass, emqx_auth, parsense_exporter;"
+$PSQL -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app, parsense_bypass;"
+$PSQL -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app, parsense_bypass;"
+# BUG-25: migrations have not run on a FRESH volume yet, so the mqtt tables do not exist and an unconditional
 # grant killed the whole bootstrap (set -e). Guard each table grant with
 # to_regclass and defer what is missing to the post-migrate pass; the script
 # must exit 0 both passes.

@@ -19,6 +19,9 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parsense_admin') THEN
     CREATE ROLE parsense_admin LOGIN BYPASSRLS;
   END IF;
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'parsense_bypass') THEN
+    CREATE ROLE parsense_bypass LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'emqx_auth') THEN
     CREATE ROLE emqx_auth LOGIN;
   END IF;
@@ -30,16 +33,16 @@ $$;
 
 GRANT pg_monitor TO parsense_exporter;
 
-GRANT USAGE ON SCHEMA public TO parsense_app, emqx_auth, parsense_exporter;
+GRANT USAGE ON SCHEMA public TO parsense_app, parsense_bypass, emqx_auth, parsense_exporter;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO parsense_app;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO parsense_app, parsense_bypass;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT USAGE ON SEQUENCES TO parsense_app;
+  GRANT USAGE, SELECT ON SEQUENCES TO parsense_app, parsense_bypass;
 
 -- Grant DML on any existing tables/sequences (safe when run inside migrate).
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO parsense_app, parsense_bypass;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO parsense_app, parsense_bypass;
 
 -- EMQX reader: SELECT on exactly the four authn/authz tables.
 DO $$

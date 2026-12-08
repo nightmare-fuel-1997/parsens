@@ -1,20 +1,55 @@
 # Monitoring stack — Parsense v1.0 (isolated network parsense_default)
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: parsense-prometheus
+    mem_limit: 512m
+    logging: *default-logging
     ports:
       - "127.0.0.1:9090:9090"
+    environment:
+      EMQX_DASHBOARD_PASSWORD: "${EMQX_DASHBOARD_PASSWORD}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        printf '%s' "$$EMQX_DASHBOARD_PASSWORD" > /tmp/emqx_password && chmod 600 /tmp/emqx_password &&
+        exec /bin/prometheus \
+          --config.file=/etc/prometheus/prometheus.yml \
+          --storage.tsdb.path=/prometheus \
+          --storage.tsdb.retention.time=30d \
+          --storage.tsdb.retention.size=2GB
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     restart: always
 
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: parsense-alertmanager
+    mem_limit: 128m
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    restart: always
+
   grafana:
     image: grafana/grafana:11.1.0
     container_name: parsense-grafana
+    mem_limit: 256m
+    logging: *default-logging
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -27,6 +62,8 @@ services:
   loki:
     image: grafana/loki:3.1.0
     container_name: parsense-loki
+    mem_limit: 512m
+    logging: *default-logging
     ports:
       - "127.0.0.1:3100:3100"
     command: -config.file=/etc/loki/local-config.yaml
@@ -37,6 +74,8 @@ services:
   promtail:
     image: grafana/promtail:3.1.0
     container_name: parsense-promtail
+    mem_limit: 128m
+    logging: *default-logging
     volumes:
       - ./promtail-config.yml:/etc/promtail/config.yml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
@@ -47,6 +86,8 @@ services:
   flower:
     image: mher/flower:2.0
     container_name: parsense-flower
+    mem_limit: 192m
+    logging: *default-logging
     ports:
       - "127.0.0.1:5555:5555"
     command: >
@@ -57,6 +98,8 @@ services:
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.49.1
     container_name: parsense-cadvisor
+    mem_limit: 256m
+    logging: *default-logging
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -71,6 +114,8 @@ services:
   redis-exporter:
     image: oliver006/redis_exporter:v1.61.0
     container_name: parsense-redis-exporter
+    mem_limit: 64m
+    logging: *default-logging
     environment:
       REDIS_ADDR: "redis://redis:6379"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
@@ -79,6 +124,8 @@ services:
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.15.0
     container_name: parsense-postgres-exporter
+    mem_limit: 64m
+    logging: *default-logging
     environment:
       DATA_SOURCE_NAME: "postgresql://parsense_exporter:${POSTGRES_EXPORTER_PASSWORD}@postgres:5432/${DATABASE_NAME}?sslmode=disable"
     restart: always
@@ -86,6 +133,8 @@ services:
   blackbox-exporter:
     image: prom/blackbox-exporter:v0.25.0
     container_name: parsense-blackbox-1
+    mem_limit: 64m
+    logging: *default-logging
     command:
       - "--config.file=/etc/blackbox_exporter/config.yml"
     extra_hosts:
@@ -97,6 +146,8 @@ services:
   blackbox-exporter-2:
     image: prom/blackbox-exporter:v0.25.0
     container_name: parsense-blackbox-2
+    mem_limit: 64m
+    logging: *default-logging
     command:
       - "--config.file=/etc/blackbox_exporter/config.yml"
     volumes:

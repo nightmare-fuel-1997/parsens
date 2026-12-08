@@ -61,7 +61,8 @@ def evaluate_telemetry_batch(items: list[dict], *, redis_client=None) -> dict:
             muted_slots = {m["slot_id"] for m in active_mutes if m["slot_id"] is not None}
             muted_groups = {m["group_id"] for m in active_mutes if m["group_id"] is not None}
 
-            for item in org_items:
+        for item in org_items:
+            try:
                 slot_id = int(item["slot_id"])
                 ts = int(item.get("ts") or time.time())
                 metrics = dict(item.get("metrics") or {})
@@ -134,6 +135,12 @@ def evaluate_telemetry_batch(items: list[dict], *, redis_client=None) -> dict:
                     redis_client=r,
                 )
                 breach_fired += len(br_res["fired"])
+            except Exception:
+                logger.exception(
+                    "alert_eval_item_failed org=%s slot=%s",
+                    org_id,
+                    item.get("slot_id"),
+                )
 
     observe_alert_eval_latency(time.monotonic() - t0)
     return {

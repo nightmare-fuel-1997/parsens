@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # fresh_vps_bringup.sh — one-shot bring-up of the parsense stack on a FRESH
-# Ubuntu 22.04/24.04 VPS (proven on 82.115.17.252, Ubuntu 24.04.5, 2026-09-17).
+# Ubuntu 22.04/24.04 VPS.
 #
 # Usage (as root, from the repo root on the VPS with .env already in place):
 #   bash scripts/fresh_vps_bringup.sh
@@ -30,8 +30,11 @@ chmod 0640 certs/privkey.pem certs/server.key
 chmod 0644 certs/ca.crt certs/chain.pem certs/fullchain.pem certs/server.crt
 [ "$(stat -c %a .env)" = "600" ] || chmod 600 .env
 if grep -qE '=(change-me|change\.\.\.-min)' .env; then echo "FATAL: .env still has change-me placeholders (BUG-28) - fill every value before first boot"; exit 1; fi
-ALLOWED=$(grep '^DJANGO_ALLOWED_HOSTS=' .env | cut -d= -f2)
-case ",$ALLOWED," in *,82.115.17.252,*) ;; *) sed -i 's/^DJANGO_ALLOWED_HOSTS=.*/&,82.115.17.252/' .env; echo "added 82.115.17.252 to DJANGO_ALLOWED_HOSTS";; esac
+ALLOWED=$(grep '^DJANGO_ALLOWED_HOSTS=' .env | cut -d= -f2 || true)
+PRIMARY_HOST=$(grep '^PRIMARY_DOMAIN=' .env | cut -d= -f2 || true)
+if [ -n "$PRIMARY_HOST" ]; then
+  case ",$ALLOWED," in *,"$PRIMARY_HOST",*) ;; *) sed -i "s/^DJANGO_ALLOWED_HOSTS=.*/&,$PRIMARY_HOST/" .env; echo "added $PRIMARY_HOST to DJANGO_ALLOWED_HOSTS";; esac
+fi
 
 export COMPOSE="docker compose -p parsense -f docker-compose.prod.yml -f docker-compose.vps.yml"
 

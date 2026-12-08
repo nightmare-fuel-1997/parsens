@@ -23,7 +23,7 @@ from apps.tenants.context import tenant_context
 
 BASELINE_TTL_SEC = 240
 VELOCITY_WINDOW_SEC = 75
-MAX_WINDOW_SAMPLES = 24
+MAX_WINDOW_SAMPLES = 120
 
 VELOCITY_DEFAULTS = {
     "temp": ("temp_velocity_delta_60s", 5.0),
@@ -73,6 +73,8 @@ def evaluate_velocity_for_metrics(
         grace_raw = r.get(grace_key)
 
         if not base_raw:
+            if grace_raw:
+                r.delete(grace_key)
             r.set(base_key, json.dumps({"val": val, "ts": now_ts, "samples": [[now_ts, val]]}), ex=BASELINE_TTL_SEC)
             continue
 
@@ -81,6 +83,8 @@ def evaluate_velocity_for_metrics(
             baseline_val = float(base_doc["val"])
             base_ts = int(base_doc.get("ts", 0))
         except (TypeError, ValueError, KeyError):
+            if grace_raw:
+                r.delete(grace_key)
             r.set(base_key, json.dumps({"val": val, "ts": now_ts, "samples": [[now_ts, val]]}), ex=BASELINE_TTL_SEC)
             continue
 
@@ -90,6 +94,7 @@ def evaluate_velocity_for_metrics(
                 grace = json.loads(grace_raw)
             except (TypeError, ValueError):
                 grace = None
+                r.delete(grace_key)
 
         if grace is not None:
             started_ts = int(grace.get("started_ts", now_ts))
@@ -176,6 +181,10 @@ def evaluate_velocity_for_metrics(
                         ),
                     )
                     fired.append(metric_code)
+                else:
+                    # Intermediate delta before grace deadline: keep both baseline and grace alive.
+                    r.set(base_key, json.dumps(base_doc), ex=BASELINE_TTL_SEC)
+                    r.set(grace_key, json.dumps(grace), ex=max(BASELINE_TTL_SEC, grace_sec + 180))
             continue
 
         # No active grace: ignore out-of-order historical samples older than latest baseline.
@@ -195,7 +204,12 @@ def evaluate_velocity_for_metrics(
                     if 0 <= (now_ts - s_ts) <= VELOCITY_WINDOW_SEC:
                         window_samples.append([s_ts, s_val])
 
-        candidates = [s[1] for s in window_samples] if window_samples else [baseline_val]
+        if not window_samples:
+            # Gap exceeded VELOCITY_WINDOW_SEC; reset baseline instead of flagging slow drift as a 60s spike.
+            r.set(base_key, json.dumps({"val": val, "ts": now_ts, "samples": [[now_ts, val]]}), ex=BASELINE_TTL_SEC)
+            continue
+
+        candidates = [s[1] for s in window_samples]
         ref_base = max(candidates, key=lambda c: abs(val - float(c)))
         ref_base = float(ref_base)
         delta = abs(val - ref_base)

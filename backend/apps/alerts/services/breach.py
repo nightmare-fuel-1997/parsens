@@ -64,6 +64,15 @@ def evaluate_threshold_breaches(
         hyst = float(rule["hysteresis"]) if rule.get("hysteresis") is not None else default_hysteresis
         severity = rule.get("severity") or "CRITICAL"
         bkey = breach_state_key(slot_id, metric)
+        last_ts_key = f"breach_ts:{slot_id}:{metric}"
+        last_ts_raw = r.get(last_ts_key)
+        if last_ts_raw is not None:
+            try:
+                if now_ts < int(float(last_ts_raw)):
+                    # Drop out-of-order historical frame before it mutates recovery or breach state.
+                    continue
+            except (TypeError, ValueError):
+                pass
 
         direction = None
         limit = None
@@ -138,5 +147,7 @@ def evaluate_threshold_breaches(
                 fired.append(f"{metric}:{direction}")
         else:
             r.delete(bkey)
+
+        r.set(last_ts_key, str(now_ts), ex=max(1800, duration_sec * 4))
 
     return {"fired": fired, "resolved": resolved}

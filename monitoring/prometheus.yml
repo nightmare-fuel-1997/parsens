@@ -7,6 +7,11 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -29,7 +34,7 @@ scrape_configs:
     metrics_path: /api/v5/prometheus/stats
     basic_auth:
       username: admin
-      password: "${EMQX_DASHBOARD_PASSWORD}"
+      password_file: /tmp/emqx_password
     static_configs:
       - targets: ["emqx:18083"]
 

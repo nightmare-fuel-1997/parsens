@@ -21,7 +21,7 @@ from apps.monitoring.models import (
     OrgDailyUsage,
     SlotDailyUptime,
 )
-from apps.telemetry.models import MetricHourlyAggregate, SensorTelemetry
+from apps.telemetry.models import MetricHourlyAggregate, SensorMetricType, SensorTelemetry
 from apps.tenants.context import admin_alias, tenant_context
 from apps.tenants.models import Organization
 
@@ -40,22 +40,29 @@ def build_metric_hourly_for_window(bucket_start: datetime | None = None) -> int:
     if not org_ids:
         return 0
 
-    rows = list(
-        SensorTelemetry.objects.using(alias).filter(
-            org_id__in=org_ids,
-            server_received_ts__gte=anchor,
-            server_received_ts__lt=bucket_end,
-        )
-    )
+    valid_metrics = set(SensorMetricType.objects.using(alias).values_list("metric_key", flat=True))
     grouped: dict[tuple[str, int, str], list[float]] = {}
-    for row in rows:
-        oid = str(row.org_id)
-        sid = int(row.slot_id)
-        for metric_key, raw_v in (row.metrics or {}).items():
-            if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
-                fval = float(raw_v)
-                if math.isfinite(fval):
-                    grouped.setdefault((oid, sid, metric_key), []).append(fval)
+    for oid_val in org_ids:
+        oid = str(oid_val)
+        rows = (
+            SensorTelemetry.objects.using(alias)
+            .filter(
+                org_id=oid_val,
+                server_received_ts__gte=anchor,
+                server_received_ts__lt=bucket_end,
+            )
+            .only("org_id", "slot_id", "metrics")
+            .iterator(chunk_size=1000)
+        )
+        for row in rows:
+            sid = int(row.slot_id)
+            for metric_key, raw_v in (row.metrics or {}).items():
+                if valid_metrics and metric_key not in valid_metrics:
+                    continue
+                if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+                    fval = float(raw_v)
+                    if math.isfinite(fval):
+                        grouped.setdefault((oid, sid, metric_key), []).append(fval)
 
     written = 0
     for (oid, sid, metric_key), vals in grouped.items():
@@ -259,6 +266,6 @@ def build_org_usage_for_day(target_day: date | None = None) -> int:
                 },
             )
         if redis_client is not None:
-            _safe(redis_client.set, K_TENANT_COST.format(org=oid_str), repr(est_cost))
+            _safe(redis_client.set, K_TENANT_COST.format(org=oid_str), repr(est_cost), ex=7 * 86400)
         written += 1
     return written

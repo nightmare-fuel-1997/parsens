@@ -390,7 +390,7 @@ def slots_telemetry_summary(request):
         return Response({"items": {}})
 
     per_slot_keep = max(1, limit)
-    fetch_cap = max(250, len(slot_ids) * per_slot_keep * 4)
+    fetch_cap = min(10000, max(250, len(slot_ids) * per_slot_keep * 4))
     recent_rows = list(
         SensorTelemetry.objects.filter(org_id=org_id, slot_id__in=slot_ids)
         .order_by("-server_received_ts")[:fetch_cap]

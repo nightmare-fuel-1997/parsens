@@ -32,6 +32,7 @@ USER appuser
 # -----------------------------------------------------------------------------
 FROM python:3.12-slim AS runtime
 LABEL org.opencontainers.image.source="https://github.com/parsense/backend"
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN useradd --create-home appuser
 WORKDIR /app

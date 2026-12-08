@@ -80,7 +80,9 @@ def _safe(fn, *args, **kwargs):
 def bump_ingested(org_id: str, slot_id: int | str, count: int = 1, *, client=None) -> None:
     c = client or _safe(_metrics_redis)
     if c is not None:
-        _safe(c.incrby, K_INGESTED.format(org=org_id, slot=slot_id), count)
+        key = K_INGESTED.format(org=org_id, slot=slot_id)
+        _safe(c.incrby, key, count)
+        _safe(c.expire, key, 7 * 86400)
 
 
 def bump_alert_created(tier: str, metric_type: str, count: int = 1, *, client=None) -> None:
@@ -115,30 +117,51 @@ def note_beat_heartbeat(client=None) -> None:
         _safe(c.set, K_BEAT_TS, repr(time.time()))
 
 
+def _mget_map(client, keys: list[str], chunk_size: int = 200) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    mget_fn = getattr(client, "mget", None)
+    for i in range(0, len(keys), chunk_size):
+        chunk = keys[i : i + chunk_size]
+        if callable(mget_fn):
+            vals = mget_fn(chunk)
+            for k, v in zip(chunk, vals):
+                out[k] = v
+        else:
+            for k in chunk:
+                out[k] = client.get(k)
+    return out
+
+
 def _refresh_counters(client) -> None:
-    for key in client.scan_iter("metrics:ingested:*"):
+    ing_keys = list(client.scan_iter("metrics:ingested:*"))
+    ing_vals = _mget_map(client, ing_keys)
+    for key in ing_keys:
         try:
             _, _, rest = key.split(":", 2)
             org_id, slot_id = rest.rsplit(":", 1)
         except ValueError:
             continue
         TELEMETRY_INGESTED.labels(org_id=org_id, slot_id=slot_id)._value.set(
-            int(client.get(key) or 0)
+            int(ing_vals.get(key) or 0)
         )
-    for key in client.scan_iter("metrics:alerts_created:*"):
+    created_keys = list(client.scan_iter("metrics:alerts_created:*"))
+    created_vals = _mget_map(client, created_keys)
+    for key in created_keys:
         try:
             _, _, tier, metric_type = key.split(":", 3)
         except ValueError:
             continue
         ALERTS_CREATED.labels(tier=tier, metric_type=metric_type)._value.set(
-            int(client.get(key) or 0)
+            int(created_vals.get(key) or 0)
         )
-    for key in client.scan_iter("metrics:alerts_resolved:*"):
+    resolved_keys = list(client.scan_iter("metrics:alerts_resolved:*"))
+    resolved_vals = _mget_map(client, resolved_keys)
+    for key in resolved_keys:
         try:
             _, _, tier = key.split(":", 2)
         except ValueError:
             continue
-        ALERTS_RESOLVED.labels(tier=tier)._value.set(int(client.get(key) or 0))
+        ALERTS_RESOLVED.labels(tier=tier)._value.set(int(resolved_vals.get(key) or 0))
 
 
 def _refresh_rings(client) -> None:
@@ -147,11 +170,20 @@ def _refresh_rings(client) -> None:
         (K_EVAL_LATENCY_RING, ALERT_EVAL_LATENCY),
     ):
         try:
-            while True:
-                item = client.lpop(ring)
-                if item is None:
-                    break
-                histogram.observe(float(item))
+            lrange_fn = getattr(client, "lrange", None)
+            ltrim_fn = getattr(client, "ltrim", None)
+            if callable(lrange_fn) and callable(ltrim_fn):
+                items = lrange_fn(ring, 0, _LATENCY_RING_MAX - 1) or []
+                if items:
+                    ltrim_fn(ring, len(items), -1)
+                    for item in items:
+                        histogram.observe(float(item))
+            else:
+                for _ in range(_LATENCY_RING_MAX):
+                    item = client.lpop(ring)
+                    if item is None:
+                        break
+                    histogram.observe(float(item))
         except Exception:
             pass
 
@@ -181,9 +213,9 @@ def _refresh_gauges(client) -> None:
             TELEMETRY_DLQ_DEPTH.set(depth)
 
     try:
-        ws_total = 0
-        for key in client.scan_iter("ws:conn:*"):
-            ws_total += max(0, int(client.get(key) or 0))
+        ws_keys = list(client.scan_iter("ws:conn:*"))
+        ws_vals = _mget_map(client, ws_keys)
+        ws_total = sum(max(0, int(ws_vals.get(k) or 0)) for k in ws_keys)
         WS_CONNECTIONS.set(ws_total)
     except Exception:
         pass
@@ -202,9 +234,11 @@ def _refresh_gauges(client) -> None:
         pass
 
     try:
-        for key in client.scan_iter("metrics:tenant_cost:*"):
+        cost_keys = list(client.scan_iter("metrics:tenant_cost:*"))
+        cost_vals = _mget_map(client, cost_keys)
+        for key in cost_keys:
             org_id = key.split(":", 2)[2]
-            raw = client.get(key)
+            raw = cost_vals.get(key)
             if raw is not None:
                 TENANT_COST_ESTIMATE_USD.labels(org_id=org_id).set(float(raw))
     except Exception:
