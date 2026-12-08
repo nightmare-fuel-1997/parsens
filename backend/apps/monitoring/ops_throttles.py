@@ -15,6 +15,8 @@ class UserRateThrottle3PerMinute(SimpleRateThrottle):
 
 
 def _extract_login_identifier(request) -> str:
+    from apps.accounts.models import is_valid_phone_number, normalize_phone_number
+
     try:
         data = getattr(request, "data", None)
         getter = getattr(data, "get", None)
@@ -22,6 +24,10 @@ def _extract_login_identifier(request) -> str:
             for key in ("identifier", "username", "email", "phone_number"):
                 val = str(getter(key) or "").strip().lower()
                 if val:
+                    if "@" not in val:
+                        norm_phone = normalize_phone_number(val)
+                        if is_valid_phone_number(norm_phone) or (key == "phone_number" and norm_phone):
+                            return norm_phone
                     return val
     except Exception:
         pass

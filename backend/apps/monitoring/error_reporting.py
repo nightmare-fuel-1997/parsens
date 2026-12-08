@@ -59,19 +59,34 @@ _SENSITIVE_KEY_PARTS = (
     "bot_token",
 )
 
+_SENSITIVE_EXACT_KEYS = frozenset(
+    {
+        "code",
+        "mfa_code",
+        "otp_code",
+        "verification_code",
+        "recovery_code",
+        "phone",
+        "phone_number",
+        "email",
+        "recipient",
+        "recipients",
+    }
+)
+
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"bot\d+:[A-Za-z0-9_\-]{10,}"), "bot[REDACTED]"),
     (
         re.compile(
-            r'("(?:password|passwd|old_pw|new_pw|secret|token|otp|totp|refresh|access|api_key|claim_code)"\s*:\s*")[^"]*(")',
+            r"""(["'](?:[a-z0-9_]*(?:password|passwd|old_pw|new_pw|secret|token|otp|totp|refresh|access|api_key|claim_code)[a-z0-9_]*|code|mfa_code|phone|phone_number|email|recipient)["']\s*:\s*["'])[^"']*(["'])""",
             re.IGNORECASE,
         ),
         r"\1[REDACTED]\2",
     ),
     (
         re.compile(
-            r"(^|[?&])((?:token|access|refresh|api_key|password|passwd|secret|otp)=)[^&\s]+",
+            r"(^|[?&])([a-z0-9_]*(?:token|access|refresh|api_key|password|passwd|secret|otp)=)[^&\s]+",
             re.IGNORECASE,
         ),
         r"\1\2[REDACTED]",
@@ -236,8 +251,8 @@ def get_error_reporting_config() -> ErrorReportingConfig:
 
 
 def _is_sensitive_key(key: str) -> bool:
-    low = key.lower()
-    return any(part in low for part in _SENSITIVE_KEY_PARTS)
+    low = key.lower().strip()
+    return low in _SENSITIVE_EXACT_KEYS or any(part in low for part in _SENSITIVE_KEY_PARTS)
 
 
 def _truncate_str(text: str, max_len: int) -> str:
@@ -529,18 +544,23 @@ def _check_dedup_and_rate_limit(
         bucket = int(time.time() // 60)
         rate_key = f"err_report:rate:{rate_scope}:{bucket}"
 
-        if cfg.dedup_sec > 0:
-            acquired = r.set(fp_key, "1", nx=True, ex=cfg.dedup_sec)
-            if not acquired:
-                r.incr(sup_key)
-                r.expire(sup_key, max(cfg.dedup_sec * 4, 300))
-                return False, 0
+        if cfg.dedup_sec > 0 and r.exists(fp_key):
+            r.incr(sup_key)
+            r.expire(sup_key, max(cfg.dedup_sec * 4, 300))
+            return False, 0
 
         count = int(r.incr(rate_key))
         if count == 1:
             r.expire(rate_key, 90)
         if count > cfg.max_per_min:
             return False, 0
+
+        if cfg.dedup_sec > 0:
+            acquired = r.set(fp_key, "1", nx=True, ex=cfg.dedup_sec)
+            if not acquired:
+                r.incr(sup_key)
+                r.expire(sup_key, max(cfg.dedup_sec * 4, 300))
+                return False, 0
 
         sup_raw = r.getdel(sup_key) if hasattr(r, "getdel") else None
         if sup_raw is None and not hasattr(r, "getdel"):
@@ -658,11 +678,24 @@ def format_telegram_html(payload: dict[str, Any]) -> str:
     if len(base_text) <= _MAX_TELEGRAM_CHARS:
         return base_text
 
-    # Hard fallback if context/snippet pushed above 4096
+    # Hard fallback if context/snippet or HTML escaping pushed above 4096
     minimal = "\n\n".join([header, meta, exc_block, loc_block])
     if len(minimal) <= _MAX_TELEGRAM_CHARS:
         return minimal
-    return minimal[: _MAX_TELEGRAM_CHARS - 3] + "..."
+    compact_msg = html.escape(_truncate_str(sanitize_text(payload.get("exc_msg") or "", max_len=200), 200))
+    compact_loc = html.escape(_truncate_str(str(payload.get("location") or "unknown:0"), 80))
+    compact = "\n\n".join(
+        [
+            header,
+            meta,
+            f"<b>Exception:</b>\n<code>{exc_type}: {compact_msg}</code>",
+            f"<b>Location:</b>\n<code>{compact_loc}</code> in <code>{html.escape(func)}()</code>",
+        ]
+    )
+    if len(compact) <= _MAX_TELEGRAM_CHARS:
+        return compact
+    plain = re.sub(r"<[^>]+>", "", compact)
+    return plain[: _MAX_TELEGRAM_CHARS - 3] + "..."
 
 
 def send_telegram_message(text: str, cfg: ErrorReportingConfig | None = None) -> tuple[bool, str]:

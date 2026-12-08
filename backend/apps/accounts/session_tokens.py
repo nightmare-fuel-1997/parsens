@@ -26,8 +26,6 @@ a boolean. Do not collapse them into one claim.
 
 from datetime import timedelta
 
-from django.utils import timezone
-
 # 15 minutes, matching the support-session policy (Security §4.5). A field
 # visit outlives it on purpose: the client re-opens silently, which keeps the
 # window short if a phone is lost on site.
@@ -62,8 +60,3 @@ def issue_scoped_session(user, *, org_id, kind, extra_claims=None):
         if value is not None:
             token[key] = value
     return str(token)
-
-
-def session_expiry_iso():
-    """Expiry timestamp for the response body, so clients can pre-empt 401s."""
-    return (timezone.now() + timedelta(seconds=SESSION_TTL_SEC)).isoformat()

@@ -5,7 +5,7 @@ import os
 from celery import Celery
 from celery.signals import task_failure
 
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.development")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.production")
 
 app = Celery("parsense")
 app.config_from_object("django.conf:settings", namespace="CELERY")

@@ -10,7 +10,7 @@ import pytest
 from django.utils import timezone
 
 from apps.accounts.models import OrgMember
-from apps.accounts.permissions import RequireRole, scoped_groups
+from apps.accounts.permissions import scoped_groups
 from apps.alerts.models import AlertInstance
 from apps.devices.models import DeviceUnit, SensorSlot
 from apps.provisioning.models import InstallationRequest
@@ -730,10 +730,9 @@ def test_accounts_members_scopes_platform_and_support_coverage(api_client, org_f
     assert sc_put.status_code == 200
     assert len(api_client.get(f"/api/v1/org/members/{mid}/scopes/", **owner_h).json()["scopes"]) == 1
 
-    # Helper scoped_groups & RequireRole check
+    # Helper scoped_groups check
     member_user = OrgMember.objects.get(pk=mid).user
     assert list(scoped_groups(member_user, org.org_id).values_list("id", flat=True)) == [grp["id"]]
-    assert RequireRole("owner").has_permission(type("R", (), {"auth": type("A", (), {"payload": {"roles": ["owner"]}})()})(), None)
 
     assert api_client.post(f"/api/v1/org/members/{mid}/deactivate/", {}, **owner_h, format="json").status_code == 200
 

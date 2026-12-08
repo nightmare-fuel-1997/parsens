@@ -7,9 +7,9 @@ import re
 SUBSCRIPTIONS = (
     ("$share/telemetry_workers/+/p/+/t", 1),
     ("$share/telemetry_workers/+/p/+/live", 1),
-    ("+/p/+/st", 1),
-    ("d/+/rep", 1),
-    ("d/+/ack", 1),
+    ("$share/telemetry_workers/+/p/+/st", 1),
+    ("$share/telemetry_workers/d/+/rep", 1),
+    ("$share/telemetry_workers/d/+/ack", 1),
 )
 
 _RE_TELEMETRY = re.compile(r"^(?P<org_id>[0-9a-fA-F-]{36})/p/(?P<unit_id>[A-Za-z0-9_.-]+)/t$")

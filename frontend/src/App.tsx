@@ -18,7 +18,9 @@ import { StaffLoginPage } from './pages/StaffLoginPage';
 
 const AlertsPage = lazy(() => import('./pages/AlertsPage').then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage })));
-const DevKitPage = lazy(() => import('./pages/DevKitPage').then((m) => ({ default: m.DevKitPage })));
+const DevKitPage = import.meta.env.DEV
+  ? lazy(() => import('./pages/DevKitPage').then((m) => ({ default: m.DevKitPage })))
+  : null;
 const GroupsPage = lazy(() => import('./pages/GroupsPage').then((m) => ({ default: m.GroupsPage })));
 const InstallRequestsPage = lazy(() =>
   import('./pages/InstallRequestsPage').then((m) => ({ default: m.InstallRequestsPage })),
@@ -202,7 +204,7 @@ export function App() {
                   <Route path="install-requests" element={<InstallRequestsPage />} />
                   <Route path="audit" element={<AuditLogPage />} />
                   <Route path="forbidden" element={<ForbiddenPage />} />
-                  {import.meta.env.DEV ? <Route path="dev/kit" element={<DevKitPage />} /> : null}
+                  {DevKitPage ? <Route path="dev/kit" element={<DevKitPage />} /> : null}
                   <Route path="*" element={<NotFoundPage embedded />} />
                 </Route>
 

@@ -75,10 +75,6 @@ export function addBreadcrumb(type: ErrorBreadcrumb['type'], detail: string): vo
   }
 }
 
-export function clearBreadcrumbs(): void {
-  breadcrumbs.length = 0;
-}
-
 export function resetErrorReporterStateForTest(): void {
   breadcrumbs.length = 0;
   recentFingerprints.clear();

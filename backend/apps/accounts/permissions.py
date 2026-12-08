@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from functools import wraps
-from http import HTTPStatus
-
 from django.db.models import Q
-from django.http import JsonResponse
 
 from apps.accounts.models import AccountRoleScope
 from apps.devices.models import SensorGroup, SensorSlot
@@ -20,33 +16,6 @@ def _claims(request) -> dict:
         return claims
     auth = getattr(request, "auth", None)
     return getattr(auth, "payload", {}) if auth is not None else {}
-
-
-def require_role(*roles):
-    """Plain-Django RBAC decorator reading frozen token roles."""
-
-    allowed = set(roles)
-
-    def deco(view):
-        @wraps(view)
-        def wrapped(request, *args, **kwargs):
-            if not (allowed & set(_claims(request).get("roles", []))):
-                return JsonResponse({"error": "forbidden"}, status=HTTPStatus.FORBIDDEN)
-            return view(request, *args, **kwargs)
-
-        return wrapped
-
-    return deco
-
-
-class RequireRole:
-    """DRF permission twin of require_role."""
-
-    def __init__(self, *roles):
-        self.roles = set(roles)
-
-    def has_permission(self, request, view):
-        return bool(self.roles & set(_claims(request).get("roles", [])))
 
 
 def _resolve_scope_rows(user, org):

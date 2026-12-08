@@ -12,7 +12,6 @@ from apps.telemetry.ws_docs_views import WsDocsView, WsSchemaView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("api/v1/", include("rest_framework.urls", namespace="rest_framework")),
     path("api/v1/", include("apps.accounts.urls")),
     path("api/v1/", include("apps.devices.urls")),
     path("api/v1/", include("apps.telemetry.urls")),

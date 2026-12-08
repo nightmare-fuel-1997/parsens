@@ -16,10 +16,6 @@ class ErrorEnvelopeSerializer(serializers.Serializer):
     )
 
 
-class ValidationErrorSerializer(serializers.Serializer):
-    detail = serializers.CharField(required=False)
-
-
 ERROR_RESPONSES = {
     400: OpenApiResponse(
         response=ErrorEnvelopeSerializer,
@@ -44,11 +40,6 @@ def error_responses(*codes: int) -> dict:
     """Subset of ERROR_RESPONSES for one view's real verdict set."""
     return {code: ERROR_RESPONSES[code] for code in codes}
 
-
-BAD_REQUEST_RESPONSE = OpenApiResponse(
-    response=ErrorEnvelopeSerializer,
-    description="Bad request — validation failed.",
-)
 
 CONFLICT_RESPONSE = OpenApiResponse(
     response=ErrorEnvelopeSerializer,

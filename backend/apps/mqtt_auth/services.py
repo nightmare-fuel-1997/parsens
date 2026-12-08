@@ -9,13 +9,11 @@ import urllib.error
 import urllib.request
 
 from django.db import transaction
-from django.utils import timezone
 
 from apps.mqtt_auth.models import MqttAclRule, MqttDeviceCredential
 
 logger = logging.getLogger(__name__)
 
-STALE_ROTATION_HOURS = 24
 AUTHN_CHAIN_ID = "password_based:built_in_database"
 
 _emqx_token: dict[str, str | None] = {"value": None}
@@ -272,32 +270,3 @@ def revoke_unit_acls(unit_id: str, *, keep_device_lane: bool = False) -> dict:
         deleted_count, _ = MqttAclRule.objects.filter(username=unit_id).delete()
         transaction.on_commit(lambda uid=unit_id: _delete_unit_acls_from_emqx(uid))
     return {"revoked": deleted_count, "reachable": True}
-
-
-def stage_rotation(credential: MqttDeviceCredential, new_plaintext: str) -> MqttDeviceCredential:
-    credential.pending_password_hash = hash_password(new_plaintext)
-    credential.pending_since = timezone.now()
-    credential.save(update_fields=["pending_password_hash", "pending_since"])
-    return credential
-
-
-def commit_pending_rotation(credential: MqttDeviceCredential, presented_plaintext: str) -> bool:
-    if not credential.pending_password_hash:
-        return False
-    if not verify_password(presented_plaintext, credential.pending_password_hash):
-        return False
-    now = timezone.now()
-    credential.password_hash = credential.pending_password_hash
-    credential.pending_password_hash = None
-    credential.pending_since = None
-    credential.last_rotated_at = now
-    credential.save(
-        update_fields=[
-            "password_hash",
-            "pending_password_hash",
-            "pending_since",
-            "last_rotated_at",
-        ]
-    )
-    update_unit_password(credential.username, presented_plaintext)
-    return True

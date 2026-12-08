@@ -130,8 +130,8 @@ def dispatch_otp_code(user, code: str, channel: str) -> None:
                 "kind": "otp_login",
                 "channel": channel,
                 "user_id": user.id,
-                "recipient": target,
-                "code": code,
+                "recipients": [target] if target else [],
+                "otp_code": code,
             }
         )
     except Exception:

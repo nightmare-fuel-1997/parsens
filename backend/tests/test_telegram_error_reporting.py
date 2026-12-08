@@ -67,13 +67,48 @@ def test_secret_redaction_strips_tokens_passwords_and_urls():
         {
             "username": "ali",
             "password": "my-secret-password",
+            "code": "123456",
+            "phone_number": "+989123456789",
+            "metric_code": "temp",
             "nested": {"refresh_token": "tok-123", "slot_id": 7},
         }
     )
     assert nested["username"] == "ali"
     assert nested["password"] == "[REDACTED]"
+    assert nested["code"] == "[REDACTED]"
+    assert nested["phone_number"] == "[REDACTED]"
+    assert nested["metric_code"] == "temp"
     assert nested["nested"]["refresh_token"] == "[REDACTED]"
     assert nested["nested"]["slot_id"] == 7
+
+    repr_cleaned = er.sanitize_text(
+        "{'new_password': 'pw1', 'code': '654321'} https://x/?access_token=abc_tok"
+    )
+    assert "pw1" not in repr_cleaned
+    assert "654321" not in repr_cleaned
+    assert "abc_tok" not in repr_cleaned
+
+
+def test_format_telegram_html_escaping_expansion_keeps_well_formed_tags():
+    msg = er.format_telegram_html(
+        {
+            "level": "ERROR",
+            "source": "http",
+            "service": "daphne",
+            "env": "production",
+            "release": "v1.0",
+            "fingerprint": "abc123",
+            "request_id": "req-1",
+            "timestamp": "1405/09/07 10:00:00 IRST",
+            "exc_type": "ValueError",
+            "exc_msg": '"' * 900,
+            "location": "backend/apps/telemetry/views.py:10",
+            "func": "boom",
+        }
+    )
+    assert len(msg) <= 4096
+    assert msg.count("<code>") == msg.count("</code>")
+    assert msg.count("<b>") == msg.count("</b>")
 
 
 def test_format_telegram_html_includes_agent_context_and_respects_4096_limit():

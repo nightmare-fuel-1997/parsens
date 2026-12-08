@@ -232,31 +232,6 @@ export function AlertsPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="al-wrap" aria-busy="true">
-        <div className="al-head">
-          <div className="stack">
-            <Skeleton width={260} height={26} />
-            <Skeleton width={190} height={14} />
-          </div>
-          <div className="al-head__actions">
-            <Skeleton width={130} height={38} radius={12} />
-            <Skeleton width={145} height={38} radius={12} />
-          </div>
-        </div>
-        <Skeleton height={54} radius={18} />
-        <Skeleton height={160} radius={18} />
-        <Skeleton height={180} radius={18} />
-        <div className="al-bottom">
-          <Skeleton height={210} radius={18} />
-          <Skeleton height={210} radius={18} />
-          <Skeleton height={210} radius={18} />
-        </div>
-      </div>
-    );
-  }
-
   const alert7d = useMemo(() => {
     const days: { key: string; label: string; tier1: number; tier23: number; rocLos: number }[] = [];
     const byKey = new Map<string, { key: string; label: string; tier1: number; tier23: number; rocLos: number }>();
@@ -285,6 +260,31 @@ export function AlertsPage() {
     const rangeLabel = days.length >= 2 ? `${days[0].label} تا ${days[days.length - 1].label}` : '';
     return { days, total, rangeLabel };
   }, [alerts]);
+
+  if (loading) {
+    return (
+      <div className="al-wrap" aria-busy="true">
+        <div className="al-head">
+          <div className="stack">
+            <Skeleton width={260} height={26} />
+            <Skeleton width={190} height={14} />
+          </div>
+          <div className="al-head__actions">
+            <Skeleton width={130} height={38} radius={12} />
+            <Skeleton width={145} height={38} radius={12} />
+          </div>
+        </div>
+        <Skeleton height={54} radius={18} />
+        <Skeleton height={160} radius={18} />
+        <Skeleton height={180} radius={18} />
+        <div className="al-bottom">
+          <Skeleton height={210} radius={18} />
+          <Skeleton height={210} radius={18} />
+          <Skeleton height={210} radius={18} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="al-wrap">

@@ -11,11 +11,6 @@ from django.urls import URLPattern, URLResolver, get_resolver
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 OPENAPI_PATH = BACKEND_DIR / "openapi.yaml"
 
-IGNORED_API_V1_PATHS = {
-    "/api/v1/login/",
-    "/api/v1/logout/",
-}
-
 PARAM_RE = re.compile(r"<(?:[a-z_]+:)?([a-zA-Z0-9_]+)>")
 
 
@@ -27,7 +22,7 @@ def _collect_url_patterns(resolver, prefix: str = "") -> set[str]:
             found |= _collect_url_patterns(pattern, raw)
         elif isinstance(pattern, URLPattern):
             normalized = "/" + PARAM_RE.sub(r"{\1}", raw).lstrip("^/").rstrip("$")
-            if normalized.startswith("/api/v1/") and normalized not in IGNORED_API_V1_PATHS:
+            if normalized.startswith("/api/v1/"):
                 found.add(normalized)
     return found
 

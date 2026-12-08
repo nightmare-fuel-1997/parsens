@@ -271,7 +271,6 @@ services:
       DATABASE_ADMIN_URL: "postgres://${POSTGRES_ADMIN_USER}:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/${DATABASE_NAME}"
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379"
       DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY}"
-      CELERY_CONSUMER_ID: "$${HOSTNAME}-worker"
       MQTT_HOST: "emqx"
       MQTT_PORT: "8883"
       MQTT_TLS: "1"

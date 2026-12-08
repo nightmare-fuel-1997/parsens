@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection
 from django.http import HttpResponse
 from django.utils import timezone

@@ -1,12 +1,17 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
-// Self-hosted fonts (no CDN dependency).
-import '@fontsource/estedad/400.css';
-import '@fontsource/estedad/600.css';
-import '@fontsource/estedad/700.css';
-import '@fontsource/vazirmatn/700.css';
-import '@fontsource/vazirmatn/800.css';
+// Self-hosted fonts (Arabic + Latin subsets only; no CDN dependency).
+import '@fontsource/estedad/arabic-400.css';
+import '@fontsource/estedad/latin-400.css';
+import '@fontsource/estedad/arabic-600.css';
+import '@fontsource/estedad/latin-600.css';
+import '@fontsource/estedad/arabic-700.css';
+import '@fontsource/estedad/latin-700.css';
+import '@fontsource/vazirmatn/arabic-700.css';
+import '@fontsource/vazirmatn/latin-700.css';
+import '@fontsource/vazirmatn/arabic-800.css';
+import '@fontsource/vazirmatn/latin-800.css';
 
 import './styles/tokens.css';
 import './styles/base.css';

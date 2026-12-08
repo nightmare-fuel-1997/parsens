@@ -14,7 +14,8 @@ ORG_ROLE_RANK = {"viewer": 1, "operator": 2, "owner": 3}
 STAFF_ROLES = ("admin", "support", "hardware", "installer")
 
 _PHONE_CLEAN_RE = re.compile(r"[\s\-\(\)]+")
-_E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+_PERSIAN_ARABIC_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_E164_RE = re.compile(r"^\+[1-9]\d{7,14}$", re.ASCII)
 
 
 def normalize_email(raw: str | None) -> str | None:
@@ -29,7 +30,7 @@ def normalize_phone_number(raw: str | None) -> str | None:
     """Normalize phone number into E.164 (converting Iranian 09xxxxxxxxx -> +989xxxxxxxxx)."""
     if raw is None:
         return None
-    cleaned = _PHONE_CLEAN_RE.sub("", str(raw).strip())
+    cleaned = _PHONE_CLEAN_RE.sub("", str(raw).strip().translate(_PERSIAN_ARABIC_DIGITS))
     if not cleaned:
         return None
     if cleaned.startswith("00"):

@@ -72,21 +72,3 @@ export function Skeleton({ width = '100%', height = 14, radius, className }: Ske
     />
   );
 }
-
-/* ErrorCard */
-interface ErrorCardProps {
-  code?: string;
-  title: string;
-  description?: ReactNode;
-  actions?: ReactNode;
-}
-export function ErrorCard({ code, title, description, actions }: ErrorCardProps) {
-  return (
-    <Card className="ps-error" as="section">
-      {code ? <div className="ps-error__code">{code}</div> : null}
-      <h2>{title}</h2>
-      {description ? <p className="ps-hint">{description}</p> : null}
-      {actions ? <div className="ps-error__actions">{actions}</div> : null}
-    </Card>
-  );
-}

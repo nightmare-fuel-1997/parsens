@@ -36,7 +36,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN useradd --create-home appuser
 WORKDIR /app
 COPY --from=builder /wheels-base /wheels-base
-COPY --from=builder /build/requirements requirements
 RUN pip install --no-cache-dir /wheels-base/* && rm -rf /wheels-base
 COPY . .
 RUN mkdir -p /app/media /app/static && chown appuser:appuser /app/media /app/static

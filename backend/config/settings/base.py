@@ -3,7 +3,7 @@
 import os
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -17,11 +17,13 @@ def _database_from_url(url: str) -> dict:
     parsed = urlparse(url)
     return {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": parsed.path.lstrip("/"),
-        "USER": parsed.username or "",
-        "PASSWORD": parsed.password or "",
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
         "HOST": parsed.hostname or "localhost",
         "PORT": str(parsed.port or 5432),
+        "CONN_MAX_AGE": int(os.environ.get("DJANGO_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
     }
 
 
@@ -42,7 +44,11 @@ def _argon2_installed() -> bool:
         return False
 
 
-CONN_MAX_AGE = 60
+def _redis_db_url(base_url: str, db: int) -> str:
+    """Replace any existing Redis DB path cleanly without appending `/db` twice."""
+    parsed = urlparse(base_url)
+    return urlunparse(parsed._replace(path=f"/{db}"))
+
 
 # Redis logical DB split: db0=Celery broker/results, db1=Django cache, db2=Channels WS
 REDIS_URL = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6379")
@@ -50,7 +56,7 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://:dev_redis_password@localhost:6
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
-        "LOCATION": REDIS_URL + "/1",
+        "LOCATION": _redis_db_url(REDIS_URL, 1),
     }
 }
 
@@ -202,8 +208,8 @@ SPECTACULAR_SETTINGS = {
     ],
 }
 
-CELERY_BROKER_URL = REDIS_URL + "/0"
-CELERY_RESULT_BACKEND = REDIS_URL + "/0"
+CELERY_BROKER_URL = _redis_db_url(REDIS_URL, 0)
+CELERY_RESULT_BACKEND = _redis_db_url(REDIS_URL, 0)
 CELERY_TIMEZONE = "Asia/Tehran"
 CELERY_TASK_ROUTES = {
     "telemetry.*": {"queue": "telemetry_realtime"},
@@ -224,32 +230,32 @@ CELERY_BEAT_SCHEDULE = {
     "telemetry-realtime-drain-kick": {
         "task": "telemetry.process_realtime_payload",
         "schedule": 2.0,
-        "options": {"queue": "telemetry_realtime"},
+        "options": {"queue": "telemetry_realtime", "expires": 5},
     },
     "alerts-escalation-sweep": {
         "task": "alerts.escalate_alerts",
         "schedule": 120.0,
-        "options": {"queue": "alerts"},
+        "options": {"queue": "alerts", "expires": 110},
     },
     "alerts-los-watchdog": {
         "task": "alerts.los_watchdog_sweep",
         "schedule": 60.0,
-        "options": {"queue": "alerts"},
+        "options": {"queue": "alerts", "expires": 55},
     },
     "monitoring-beat-heartbeat": {
         "task": "monitoring.beat_heartbeat",
         "schedule": 60.0,
-        "options": {"queue": "alerts"},
+        "options": {"queue": "alerts", "expires": 55},
     },
     "provisioning-config-convergence-sweep": {
         "task": "provisioning.sweep_config_convergence",
         "schedule": 60.0,
-        "options": {"queue": "provisioning"},
+        "options": {"queue": "provisioning", "expires": 55},
     },
     "provisioning-command-expiry-sweep": {
         "task": "provisioning.sweep_command_expiry",
         "schedule": 60.0,
-        "options": {"queue": "provisioning"},
+        "options": {"queue": "provisioning", "expires": 55},
     },
     "monitoring-build-org-usage": {
         "task": "monitoring.build_org_usage",
@@ -259,7 +265,7 @@ CELERY_BEAT_SCHEDULE = {
     "aggregates-build-metric-hourly": {
         "task": "aggregates.build_metric_hourly",
         "schedule": 1800.0,
-        "options": {"queue": "celery"},
+        "options": {"queue": "celery", "expires": 1700},
     },
     "aggregates-build-metric-daily": {
         "task": "aggregates.build_metric_daily",
@@ -284,7 +290,7 @@ CHANNEL_LAYERS = {
         "CONFIG": {
             "hosts": [
                 {
-                    "address": REDIS_URL + "/2",
+                    "address": _redis_db_url(REDIS_URL, 2),
                     "socket_connect_timeout": 2,
                     "socket_timeout": 15,
                     "socket_keepalive": True,
