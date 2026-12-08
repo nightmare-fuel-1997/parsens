@@ -18,6 +18,7 @@ from apps.accounts.platform_gate import (
 )
 from apps.auditing.models import PlatformAuditLog
 from apps.common.schemas import CONFLICT_RESPONSE, TAG_PLATFORM, error_responses
+from apps.devices.cache import clear_unit_status
 from apps.devices.models import DeviceUnit, SensorSlot
 from apps.devices.serializers_units import (
     UnitClaimCodeResponseSerializer,
@@ -33,6 +34,7 @@ from apps.mqtt_auth.models import MqttDeviceCredential
 from apps.mqtt_auth.services import (
     ensure_unit_user,
     hash_password,
+    kick_unit_client,
     revoke_unit_acls,
     sync_unit_acls,
     update_unit_password,
@@ -244,6 +246,7 @@ def unit_credential(request, unit_id: str):
             unit.unit_id,
             {"reason": str(request.data.get("reason") or "")},
         )
+        transaction.on_commit(lambda uid=unit.unit_id: kick_unit_client(uid))
     update_unit_password(unit.unit_id, new_password)
     return Response(
         {"unit_id": unit.unit_id, "mqtt_username": unit.unit_id, "mqtt_password": new_password}
@@ -352,7 +355,9 @@ def unit_retire(request, unit_id: str):
         unit.save(update_fields=["state", "retired_at", "claim_code_hash"])
         MqttDeviceCredential.objects.filter(device_id=unit.unit_id).update(is_active=False)
         revoke_unit_acls(unit.unit_id, keep_device_lane=False)
+        transaction.on_commit(lambda uid=unit.unit_id: kick_unit_client(uid))
         _audit(request, "FACTORY_UNIT_RETIRED", unit.unit_id, {"reason": reason})
+    clear_unit_status(unit.unit_id)
 
     return Response(
         {"unit_id": unit.unit_id, "state": unit.state, "retired_at": now.isoformat()}

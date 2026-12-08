@@ -91,15 +91,28 @@ def handle_message(msg, *, redis_client=None, now_ts: int | None = None) -> str:
         write_dlq(r, reason="invalid_json", topic=msg.topic, payload_raw=msg.payload, org_id=org_id, unit_id=unit_id)
         return "DLQ"
 
-    if kind == "status":
-        handle_status_message(r, org_id, unit_id, body)
-        return "OK"
-    if kind == "reported":
-        dispatch_reported_message(unit_id, body)
-        return "OK"
-    if kind == "ack":
-        dispatch_command_ack(unit_id, body)
-        return "OK"
+    from django.db import DataError
+
+    try:
+        if kind == "status":
+            handle_status_message(r, org_id, unit_id, body)
+            return "OK"
+        if kind == "reported":
+            dispatch_reported_message(unit_id, body)
+            return "OK"
+        if kind == "ack":
+            dispatch_command_ack(unit_id, body)
+            return "OK"
+    except (DataError, ValueError, TypeError):
+        write_dlq(
+            r,
+            reason="poison_control_payload",
+            topic=msg.topic,
+            payload_raw=msg.payload,
+            org_id=org_id,
+            unit_id=unit_id,
+        )
+        return "DLQ"
     return "IGNORED"
 
 

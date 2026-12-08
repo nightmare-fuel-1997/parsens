@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from django.core.validators import RegexValidator
 from rest_framework import serializers
 
 
 class UnitRegisterRequestSerializer(serializers.Serializer):
-    unit_id = serializers.CharField(max_length=100)
+    unit_id = serializers.CharField(
+        max_length=64,
+        validators=[
+            RegexValidator(
+                r"^[A-Za-z0-9_.-]{1,64}$",
+                message="unit_id may only contain ASCII letters, digits, '_', '.', and '-'",
+            )
+        ],
+    )
     hardware_id = serializers.CharField(max_length=100)
     model = serializers.CharField(max_length=50, required=False, allow_blank=True, default="PARSENSE-TH-1")
     fw_version = serializers.CharField(max_length=50, required=False, allow_blank=True, default="1.0.0")

@@ -7,7 +7,6 @@ from datetime import date
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -51,10 +50,14 @@ def audit_logs(request):
     if "owner" not in roles and not claims.get("support_session"):
         allowed = allowed_slot_ids(request.user, org_id)
         if allowed is not None:
-            qs = qs.filter(Q(slot_id__in=allowed) | Q(slot_id__isnull=True))
-    slot_id = request.query_params.get("slot_id")
-    if slot_id:
-        qs = qs.filter(slot_id=slot_id)
+            qs = qs.filter(slot_id__in=allowed)
+    slot_id_raw = request.query_params.get("slot_id")
+    if slot_id_raw:
+        try:
+            slot_id_int = int(slot_id_raw)
+        except (TypeError, ValueError):
+            return Response({"error": "slot_id must be an integer"}, status=400)
+        qs = qs.filter(slot_id=slot_id_int)
 
     return Response(
         [

@@ -12,6 +12,7 @@ from django.db.models.functions import TruncMinute
 from django.utils import timezone
 
 from apps.alerts.models import AlertInstance
+from apps.common.jalali import TEHRAN_TZ
 from apps.devices.models import SensorSlot
 from apps.monitoring.metrics import K_TENANT_COST, _metrics_redis, _safe
 from apps.monitoring.models import (
@@ -80,10 +81,20 @@ def build_metric_hourly_for_window(bucket_start: datetime | None = None) -> int:
     return written
 
 
-def build_metric_daily_for_day(target_day: date | None = None) -> int:
-    day = target_day or (timezone.now().date() - timedelta(days=1))
-    start_dt = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
+def _tehran_day_bounds(target_day: date | None = None) -> tuple[date, datetime, datetime]:
+    """Return `(day, start_dt, end_dt)` aligned to Asia/Tehran midnight."""
+    day = (
+        target_day
+        if target_day is not None
+        else (timezone.now().astimezone(TEHRAN_TZ).date() - timedelta(days=1))
+    )
+    start_dt = datetime(day.year, day.month, day.day, tzinfo=TEHRAN_TZ)
     end_dt = start_dt + timedelta(days=1)
+    return day, start_dt, end_dt
+
+
+def build_metric_daily_for_day(target_day: date | None = None) -> int:
+    day, start_dt, end_dt = _tehran_day_bounds(target_day)
 
     hourlies = list(
         MetricHourlyAggregate.objects.using(admin_alias()).filter(
@@ -132,9 +143,7 @@ def build_metric_daily_for_day(target_day: date | None = None) -> int:
 
 
 def build_alert_stats_for_day(target_day: date | None = None) -> int:
-    day = target_day or (timezone.now().date() - timedelta(days=1))
-    start_dt = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
-    end_dt = start_dt + timedelta(days=1)
+    day, start_dt, end_dt = _tehran_day_bounds(target_day)
 
     alerts = list(
         AlertInstance.objects.using(admin_alias()).filter(
@@ -173,9 +182,7 @@ def build_alert_stats_for_day(target_day: date | None = None) -> int:
 
 
 def build_slot_uptime_for_day(target_day: date | None = None) -> int:
-    day = target_day or (timezone.now().date() - timedelta(days=1))
-    start_dt = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
-    end_dt = start_dt + timedelta(days=1)
+    day, start_dt, end_dt = _tehran_day_bounds(target_day)
 
     alias = admin_alias()
     slots = list(
@@ -221,9 +228,7 @@ def build_slot_uptime_for_day(target_day: date | None = None) -> int:
 
 
 def build_org_usage_for_day(target_day: date | None = None) -> int:
-    day = target_day or (timezone.now().date() - timedelta(days=1))
-    start_dt = datetime(day.year, day.month, day.day, tzinfo=dt_timezone.utc)
-    end_dt = start_dt + timedelta(days=1)
+    day, start_dt, end_dt = _tehran_day_bounds(target_day)
 
     alias = admin_alias()
     orgs = list(Organization.objects.using(alias).values_list("org_id", flat=True))

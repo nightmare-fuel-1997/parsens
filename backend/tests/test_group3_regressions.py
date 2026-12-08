@@ -364,7 +364,16 @@ def test_platform_audit_logs_and_support_sessions_and_mfa_disable(api_client, or
     )
     assert conf.status_code == 200
 
-    dis = api_client.post("/api/v1/auth/mfa/disable/", **staff_h, format="json")
+    # Authenticated MFA reset or disable without re-auth (password + live code) is rejected (403)
+    assert api_client.post("/api/v1/auth/mfa/setup/", {}, **staff_h, format="json").status_code == 403
+    assert api_client.post("/api/v1/auth/mfa/disable/", {}, **staff_h, format="json").status_code == 403
+
+    dis = api_client.post(
+        "/api/v1/auth/mfa/disable/",
+        {"password": "StaffPass!23", "code": pyotp.TOTP(setup.json()["secret"]).now()},
+        **staff_h,
+        format="json",
+    )
     assert dis.status_code == 200
     assert dis.json()["mfa_enabled"] is False
 

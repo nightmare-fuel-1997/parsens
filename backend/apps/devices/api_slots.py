@@ -28,7 +28,7 @@ from apps.accounts.permissions import (
 )
 from apps.auditing.models import AccountActivityLog, PlatformAuditLog
 from apps.common.schemas import CONFLICT_RESPONSE, TAG_DEVICES, error_responses
-from apps.devices.cache import invalidate_slot_caches
+from apps.devices.cache import clear_unit_status, invalidate_slot_caches
 from apps.devices.models import (
     DevicePhoto,
     DeviceUnit,
@@ -199,7 +199,12 @@ def group_detail(request, group_id: int):
     if not org_id:
         return Response({"error": "no active org"}, status=403)
     group = SensorGroup.objects.filter(org_id=org_id, pk=group_id).first()
-    if group is None or not can_access_group(request.user, org_id, group_id):
+    if group is None or not can_access_group(
+        request.user,
+        org_id,
+        group_id,
+        min_role="operator" if request.method != "GET" else None,
+    ):
         return Response({"error": "group not found"}, status=404)
 
     if request.method == "GET":
@@ -358,7 +363,12 @@ def slot_detail(request, slot_id: int):
     slot = SensorSlot.objects.select_related("group", "active_unit").filter(org_id=org_id, pk=slot_id).first()
     if slot is None:
         return Response({"error": "slot not found"}, status=404)
-    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot.pk):
+    if not _has_staff_session(request, claims) and not can_access_slot(
+        request.user,
+        org_id,
+        slot.pk,
+        min_role="operator" if request.method != "GET" else None,
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     if request.method == "GET":
@@ -426,6 +436,7 @@ def slot_detail(request, slot_id: int):
                 unit = DeviceUnit.objects.select_for_update().get(unit_id=slot.active_unit_id)
                 unit.desired_config_version += 1
                 unit.save(update_fields=["desired_config_version"])
+                slot.active_unit = unit
         if "report_interval_sec" in update_fields and slot.active_unit_id:
             from apps.provisioning.services import publish_desired_config_for_slot
 
@@ -459,7 +470,12 @@ def slot_roc_config(request, slot_id: int):
     slot = SensorSlot.objects.select_related("active_unit").filter(org_id=org_id, pk=slot_id).first()
     if slot is None:
         return Response({"error": "slot not found"}, status=404)
-    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot.pk):
+    if not _has_staff_session(request, claims) and not can_access_slot(
+        request.user,
+        org_id,
+        slot.pk,
+        min_role="operator" if request.method != "GET" else None,
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     if request.method == "GET":
@@ -500,6 +516,7 @@ def slot_roc_config(request, slot_id: int):
             unit = DeviceUnit.objects.select_for_update().get(unit_id=slot.active_unit_id)
             unit.desired_config_version += 1
             unit.save(update_fields=["desired_config_version"])
+            slot.active_unit = unit
             new_ver = unit.desired_config_version
         AccountActivityLog.objects.create(
             actor=request.user,
@@ -539,7 +556,12 @@ def slot_hardware_history(request, slot_id: int):
     slot = SensorSlot.objects.filter(org_id=org_id, pk=slot_id).first()
     if slot is None:
         return Response({"error": "slot not found"}, status=404)
-    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot.pk):
+    if not _has_staff_session(request, claims) and not can_access_slot(
+        request.user,
+        org_id,
+        slot.pk,
+        min_role="operator" if request.method != "GET" else None,
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     rows = SensorHardwareHistory.objects.filter(org_id=org_id, slot=slot).order_by("-installed_at")
@@ -605,7 +627,9 @@ def slot_replace_unit(request, slot_id: int):
             return Response({"error": "new_unit_id not found"}, status=404)
         if new_unit.state != "REGISTERED":
             return Response({"error": f"new_unit_id is in state {new_unit.state}, expected REGISTERED"}, status=409)
-        if new_unit.claim_code_hash and not verify_password(claim_code, new_unit.claim_code_hash):
+        if not claim_code or not new_unit.claim_code_hash or not verify_password(
+            claim_code, new_unit.claim_code_hash
+        ):
             return Response({"error": "invalid claim_code"}, status=403)
 
         old_unit_id = slot.active_unit_id
@@ -618,6 +642,9 @@ def slot_replace_unit(request, slot_id: int):
             old_unit.save(update_fields=["state", "retired_at"])
             MqttDeviceCredential.objects.filter(device_id=old_unit_id).update(is_active=False)
             revoke_unit_acls(old_unit_id, keep_device_lane=False)
+            from apps.mqtt_auth.services import kick_unit_client
+
+            transaction.on_commit(lambda uid=old_unit_id: kick_unit_client(uid))
             SensorHardwareHistory.objects.filter(
                 org_id=org_id, slot=slot, unit_id=old_unit_id, removed_at__isnull=True
             ).update(removed_at=now, removed_by=request.user, replace_reason=reason)
@@ -678,6 +705,7 @@ def slot_replace_unit(request, slot_id: int):
 
     if old_unit_id:
         invalidate_slot_caches(slot_id=slot.id, org_id=org_id, unit_id=old_unit_id)
+        clear_unit_status(old_unit_id)
     invalidate_slot_caches(slot_id=slot.id, org_id=org_id, unit_id=new_unit.unit_id)
 
     from apps.provisioning.services import publish_desired_config_for_slot
@@ -724,7 +752,12 @@ def slot_photos(request, slot_id: int):
     slot = SensorSlot.objects.filter(org_id=org_id, pk=slot_id).first()
     if slot is None:
         return Response({"error": "slot not found"}, status=404)
-    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot.pk):
+    if not _has_staff_session(request, claims) and not can_access_slot(
+        request.user,
+        org_id,
+        slot.pk,
+        min_role="operator" if request.method != "GET" else None,
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     if request.method == "GET":
@@ -811,7 +844,9 @@ def slot_photo_delete(request, slot_id: int, photo_id: int):
         return Response({"error": "no active org"}, status=403)
     if not ({"owner", "operator"} & roles) and not _has_staff_session(request, claims):
         return Response({"error": "forbidden"}, status=403)
-    if not _has_staff_session(request, claims) and not can_access_slot(request.user, org_id, slot_id):
+    if not _has_staff_session(request, claims) and not can_access_slot(
+        request.user, org_id, slot_id, min_role="operator"
+    ):
         return Response({"error": "slot not found"}, status=404)
     photo = DevicePhoto.objects.filter(org_id=org_id, slot_id=slot_id, pk=photo_id).first()
     if photo is None:

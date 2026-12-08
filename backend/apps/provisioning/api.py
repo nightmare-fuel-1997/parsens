@@ -19,6 +19,7 @@ from apps.auditing.models import AccountActivityLog
 from apps.common.schemas import CONFLICT_RESPONSE, TAG_PLATFORM, TAG_PROVISIONING, error_responses
 from apps.devices.models import SensorSlot
 from apps.mqtt_auth.models import MqttDeviceCredential
+from apps.mqtt_auth.publisher import PacketTooLargeError
 from apps.mqtt_auth.services import unit_config_payload
 from apps.provisioning.installations import (
     approve_installation_request,
@@ -379,7 +380,8 @@ def _slot_for_member(request, slot_id: int):
     if not org_id:
         return None, roles, Response({"error": "no active org"}, status=403)
     slot = SensorSlot.objects.select_related("active_unit").filter(org_id=org_id, pk=slot_id).first()
-    if slot is None or not can_access_slot(request.user, org_id, slot_id):
+    req_min_role = "operator" if request.method != "GET" else None
+    if slot is None or not can_access_slot(request.user, org_id, slot_id, min_role=req_min_role):
         return None, roles, Response({"error": "slot not found"}, status=404)
     return slot, roles, None
 
@@ -431,6 +433,8 @@ def slot_commands(request, slot_id: int):
         )
     except ProvisioningConflictError as exc:
         return Response({"error": str(exc)}, status=409)
+    except PacketTooLargeError as exc:
+        return Response({"error": str(exc)}, status=400)
     out = _cmd_out(cmd)
     out["published"] = published
     return Response(out, status=201)

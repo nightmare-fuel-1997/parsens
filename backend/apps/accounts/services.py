@@ -106,3 +106,10 @@ def refresh_is_revoked(refresh_token) -> bool:
     if not jti:
         return False
     return UserSession.objects.filter(refresh_jti=jti, revoked_at__isnull=False).exists()
+
+
+def session_id_is_revoked(sid: str | None) -> bool:
+    """True if the UserSession identified by access-token `sid` has been revoked."""
+    if not sid:
+        return False
+    return UserSession.objects.filter(refresh_jti=str(sid), revoked_at__isnull=False).exists()

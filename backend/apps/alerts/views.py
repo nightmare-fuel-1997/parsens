@@ -7,6 +7,7 @@ import io
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -14,7 +15,13 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.permissions import _claims, allowed_slot_ids, can_access_group, can_access_slot
+from apps.accounts.permissions import (
+    _claims,
+    allowed_slot_ids,
+    can_access_group,
+    can_access_slot,
+    scoped_groups,
+)
 from apps.alerts.models import (
     AlertInstance,
     AlertSubscription,
@@ -233,7 +240,7 @@ def alert_acknowledge(request, alert_id: UUID):
     alert = AlertInstance.objects.select_related("slot").filter(org_id=org_id, alert_id=alert_id).first()
     if alert is None:
         return Response({"error": "alert not found"}, status=404)
-    if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
+    if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id, min_role="operator"):
         return Response({"error": "alert not found"}, status=404)
 
     try:
@@ -272,7 +279,9 @@ def alert_resolve(request, alert_id: UUID):
         )
         if alert is None:
             return Response({"error": "alert not found"}, status=404)
-        if not is_staff_sess and not can_access_slot(request.user, org_id, alert.slot_id):
+        if not is_staff_sess and not can_access_slot(
+            request.user, org_id, alert.slot_id, min_role="operator"
+        ):
             return Response({"error": "alert not found"}, status=404)
 
         if alert.status == "RESOLVED":
@@ -379,7 +388,9 @@ def thresholds_collection(request):
         return Response({"error": "invalid threshold", "detail": serializer.errors}, status=400)
     data = serializer.validated_data
     slot = SensorSlot.objects.filter(org_id=org_id, pk=data["slot_id"]).first()
-    if slot is None or (not is_staff_sess and not can_access_slot(request.user, org_id, slot.id)):
+    if slot is None or (
+        not is_staff_sess and not can_access_slot(request.user, org_id, slot.id, min_role="operator")
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     with transaction.atomic():
@@ -433,7 +444,9 @@ def threshold_detail(request, rule_id: int):
         return Response({"error": "owner or operator role required"}, status=403)
 
     rule = SlotThreshold.objects.filter(org_id=org_id, pk=rule_id).first()
-    if rule is None or (not is_staff_sess and not can_access_slot(request.user, org_id, rule.slot_id)):
+    if rule is None or (
+        not is_staff_sess and not can_access_slot(request.user, org_id, rule.slot_id, min_role="operator")
+    ):
         return Response({"error": "threshold not found"}, status=404)
 
     if request.method == "DELETE":
@@ -536,7 +549,9 @@ def apply_slot_profile(request, slot_id: int):
         return Response({"error": "owner or operator role required"}, status=403)
 
     slot = SensorSlot.objects.filter(org_id=org_id, pk=slot_id).first()
-    if slot is None or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id)):
+    if slot is None or (
+        not is_staff_sess and not can_access_slot(request.user, org_id, slot_id, min_role="operator")
+    ):
         return Response({"error": "slot not found"}, status=404)
 
     serializer = ApplyProfileRequestSerializer(data=request.data)
@@ -577,7 +592,18 @@ def maintenance_mutes(request):
         return Response({"error": "no active org"}, status=403)
 
     if request.method == "GET":
-        rows = MaintenanceMute.objects.filter(org_id=org_id).order_by("-starts_at")[:200]
+        qs = MaintenanceMute.objects.filter(org_id=org_id)
+        if not is_staff_sess and "owner" not in roles:
+            allowed_s = allowed_slot_ids(request.user, org_id)
+            allowed_g_qs = scoped_groups(request.user, org_id)
+            if allowed_s is not None or allowed_g_qs is not None:
+                scope_q = Q(group_id__isnull=True, slot_id__isnull=True)
+                if allowed_s is not None:
+                    scope_q |= Q(slot_id__in=allowed_s)
+                if allowed_g_qs is not None:
+                    scope_q |= Q(group_id__in=list(allowed_g_qs.values_list("id", flat=True)))
+                qs = qs.filter(scope_q)
+        rows = qs.order_by("-starts_at")[:200]
         return Response(
             [
                 {
@@ -608,12 +634,12 @@ def maintenance_mutes(request):
         return Response({"error": "only owner may create org-wide mute"}, status=403)
     if slot_id is not None and (
         not SensorSlot.objects.filter(org_id=org_id, pk=slot_id).exists()
-        or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id))
+        or (not is_staff_sess and not can_access_slot(request.user, org_id, slot_id, min_role="operator"))
     ):
         return Response({"error": "slot not found or outside scope"}, status=404)
     if group_id is not None and (
         not SensorGroup.objects.filter(org_id=org_id, pk=group_id).exists()
-        or (not is_staff_sess and not can_access_group(request.user, org_id, group_id))
+        or (not is_staff_sess and not can_access_group(request.user, org_id, group_id, min_role="operator"))
     ):
         return Response({"error": "group not found or outside scope"}, status=404)
 
@@ -659,9 +685,13 @@ def maintenance_mute_delete(request, mute_id: int):
     if mute.slot_id is None and mute.group_id is None:
         if "owner" not in roles:
             return Response({"error": "only owner may delete org-wide mutes"}, status=403)
-    if mute.slot_id is not None and not can_access_slot(request.user, org_id, mute.slot_id):
+    if mute.slot_id is not None and not can_access_slot(
+        request.user, org_id, mute.slot_id, min_role="operator"
+    ):
         return Response({"error": "slot outside scope"}, status=403)
-    if mute.group_id is not None and not can_access_group(request.user, org_id, mute.group_id):
+    if mute.group_id is not None and not can_access_group(
+        request.user, org_id, mute.group_id, min_role="operator"
+    ):
         return Response({"error": "group outside scope"}, status=403)
     mute.delete()
     return Response(status=204)

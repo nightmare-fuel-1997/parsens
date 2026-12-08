@@ -14,12 +14,23 @@ from apps.auditing.models import AccountActivityLog
 from apps.devices.cache import invalidate_slot_caches
 from apps.devices.models import DeviceUnit, SensorSlot
 from apps.mqtt_auth.publisher import PacketTooLargeError, publish
-from apps.mqtt_auth.services import revoke_unit_acls, sync_unit_acls
+from apps.mqtt_auth.services import kick_unit_client, revoke_unit_acls, sync_unit_acls
 from apps.provisioning import desired_state, topics
 from apps.provisioning.models import DeviceCommand
 from apps.tenants.context import admin_alias, tenant_context
 
 logger = logging.getLogger(__name__)
+_MAX_INT32 = 2_147_483_647
+
+
+def _strip_null_bytes(val):
+    if isinstance(val, str):
+        return val.replace("\x00", "")
+    if isinstance(val, dict):
+        return {_strip_null_bytes(k): _strip_null_bytes(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_strip_null_bytes(item) for item in val]
+    return val
 
 
 class ProvisioningConflictError(ValueError):
@@ -103,13 +114,19 @@ def handle_reported_message(unit_id: str, payload: dict) -> dict:
         cv_int = int(cv) if cv is not None else None
     except (TypeError, ValueError):
         cv_int = None
+    if cv_int is not None and not (0 <= cv_int <= _MAX_INT32):
+        cv_int = None
 
     slot = SensorSlot.objects.using(alias).filter(active_unit_id=unit_id).first()
     if slot is None:
         # Unbound factory device reporting config state
         update_fields = ["last_reported_at"]
         unit.last_reported_at = now
-        if status == "APPLIED" and cv_int is not None and cv_int > unit.applied_config_version:
+        if (
+            status == "APPLIED"
+            and cv_int is not None
+            and unit.applied_config_version < cv_int <= unit.desired_config_version
+        ):
             unit.applied_config_version = cv_int
             update_fields.append("applied_config_version")
         unit.save(update_fields=update_fields)
@@ -123,7 +140,11 @@ def handle_reported_message(unit_id: str, payload: dict) -> dict:
             return {"handled": True, "promoted": False}
         locked_unit.last_reported_at = now
         unit_fields = ["last_reported_at"]
-        if status == "APPLIED" and cv_int is not None and cv_int >= locked_unit.applied_config_version:
+        if (
+            status == "APPLIED"
+            and cv_int is not None
+            and locked_unit.applied_config_version <= cv_int <= locked_unit.desired_config_version
+        ):
             locked_unit.applied_config_version = cv_int
             unit_fields.append("applied_config_version")
         locked_unit.save(update_fields=unit_fields)
@@ -193,10 +214,11 @@ def handle_command_ack(unit_id: str, payload: dict) -> dict:
             cmd.completed_at = now
             res = payload.get("res")
             if isinstance(res, dict):
+                res = _strip_null_bytes(res)
                 cmd.result = res
             err = payload.get("err")
             if err:
-                cmd.error_detail = str(err)
+                cmd.error_detail = _strip_null_bytes(str(err))
             cmd.save(update_fields=["status", "completed_at", "result", "error_detail"])
 
             if st == "SUCCESS" and cmd.action == "DIAG" and isinstance(res, dict):
@@ -205,7 +227,7 @@ def handle_command_ack(unit_id: str, payload: dict) -> dict:
                 unit.last_diag = res
                 unit.last_diag_at = now
                 if isinstance(res.get("fw"), str) and res["fw"]:
-                    unit.fw_version = res["fw"][:50]
+                    unit.fw_version = _strip_null_bytes(res["fw"])[:50]
                     unit_fields.append("fw_version")
                 unit.save(update_fields=unit_fields)
 
@@ -223,6 +245,7 @@ def suspend_slot(slot: SensorSlot, *, actor, reason: str = "") -> SensorSlot:
         slot.save(update_fields=["previous_provisioning_status", "provisioning_status"])
         if slot.active_unit_id:
             revoke_unit_acls(slot.active_unit_id, keep_device_lane=True)
+            transaction.on_commit(lambda uid=slot.active_unit_id: kick_unit_client(uid))
         AccountActivityLog.objects.create(
             actor=actor,
             org_id=slot.org_id,

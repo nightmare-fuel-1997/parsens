@@ -73,7 +73,12 @@ from apps.accounts.serializers import (
     resolve_active_membership,
     resolve_user_by_identifier,
 )
-from apps.accounts.services import refresh_is_revoked, register_session, touch_session
+from apps.accounts.services import (
+    refresh_is_revoked,
+    register_session,
+    session_id_is_revoked,
+    touch_session,
+)
 from apps.accounts.session_tokens import SESSION_TTL_SEC, issue_scoped_session
 from apps.auditing.models import AccountActivityLog, PlatformAuditLog
 from apps.common.schemas import (
@@ -320,6 +325,8 @@ def list_user_orgs(request):
 def switch_org(request):
     if request.user.is_platform_staff:
         return Response({"error": "platform staff must use /platform/support/session/"}, status=403)
+    if session_id_is_revoked(_claims(request).get("sid")):
+        return Response({"error": "session revoked"}, status=401)
     serializer = SwitchOrgRequestSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({"error": "invalid org_id", "detail": serializer.errors}, status=400)
@@ -356,6 +363,9 @@ def switch_org(request):
 @permission_classes([AllowAny])
 @throttle_classes([LoginRateThrottle])
 def mfa_setup(request):
+    claims = _claims(request)
+    if claims.get("support_session") or claims.get("installer_session"):
+        return Response({"error": "scoped session cannot manage MFA"}, status=403)
     user = request.user if request.user.is_authenticated else None
     if user is None:
         ident = str(request.data.get("username") or request.data.get("identifier") or "")
@@ -373,7 +383,25 @@ def mfa_setup(request):
         user = cand
     if not user.is_platform_staff or user.is_superuser:
         return Response({"error": "caller lacks the support platform claim"}, status=403)
+    was_confirmed = mfa.is_confirmed(user)
+    if request.user.is_authenticated and was_confirmed:
+        password = str(request.data.get("password") or "")
+        code = str(request.data.get("code") or "")
+        if not user.check_password(password) or not mfa.verify_login_code(user, code):
+            return Response(
+                {"error": "confirmed MFA requires current password and live TOTP code"},
+                status=403,
+            )
     row = mfa.provision(user)
+    if was_confirmed:
+        PlatformAuditLog.objects.create(
+            actor=user,
+            action="STAFF_MFA_RESET",
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=request.META.get("REMOTE_ADDR"),
+            details={},
+        )
     return Response(
         {
             "secret": row.secret,
@@ -394,6 +422,9 @@ def mfa_setup(request):
 @permission_classes([AllowAny])
 @throttle_classes([LoginRateThrottle])
 def mfa_confirm(request):
+    claims = _claims(request)
+    if claims.get("support_session") or claims.get("installer_session"):
+        return Response({"error": "scoped session cannot manage MFA"}, status=403)
     user = request.user if request.user.is_authenticated else None
     if user is None:
         ident = str(request.data.get("username") or request.data.get("identifier") or "")
@@ -434,10 +465,29 @@ def mfa_confirm(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def mfa_disable(request):
+    claims = _claims(request)
+    if claims.get("support_session") or claims.get("installer_session"):
+        return Response({"error": "scoped session cannot manage MFA"}, status=403)
     user = request.user
     if not user.is_platform_staff or user.is_superuser:
         return Response({"error": "caller lacks the support platform claim"}, status=403)
+    if mfa.is_confirmed(user):
+        password = str(request.data.get("password") or "")
+        code = str(request.data.get("code") or "")
+        if not user.check_password(password) or not mfa.verify_login_code(user, code):
+            return Response(
+                {"error": "current password and live TOTP code required to disable MFA"},
+                status=403,
+            )
     mfa.disable(user)
+    PlatformAuditLog.objects.create(
+        actor=user,
+        action="STAFF_MFA_DISABLED",
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=request.META.get("REMOTE_ADDR"),
+        details={},
+    )
     return Response({"disabled": True, "mfa_enabled": False})
 
 
@@ -601,9 +651,29 @@ def update_member_role(request, member_id: int):
         if new_rank < ORG_ROLE_RANK.get(old_role, 1):
             higher_roles = [r for r, rk in ORG_ROLE_RANK.items() if rk > new_rank]
             if higher_roles:
-                AccountRoleScope.objects.filter(
-                    org_id=org_id, user=member.user, role__in=higher_roles
-                ).update(role=role)
+                existing_target_scopes = set(
+                    AccountRoleScope.objects.filter(
+                        org_id=org_id, user=member.user, role=role
+                    ).values_list("group_id", "slot_id")
+                )
+                higher_rows = list(
+                    AccountRoleScope.objects.filter(
+                        org_id=org_id, user=member.user, role__in=higher_roles
+                    ).order_by("id")
+                )
+                to_delete_ids: list[int] = []
+                to_update_ids: list[int] = []
+                for row in higher_rows:
+                    key = (row.group_id, row.slot_id)
+                    if key in existing_target_scopes:
+                        to_delete_ids.append(row.id)
+                    else:
+                        existing_target_scopes.add(key)
+                        to_update_ids.append(row.id)
+                if to_delete_ids:
+                    AccountRoleScope.objects.filter(pk__in=to_delete_ids).delete()
+                if to_update_ids:
+                    AccountRoleScope.objects.filter(pk__in=to_update_ids).update(role=role)
         AccountActivityLog.objects.create(
             actor=request.user,
             org_id=org_id,

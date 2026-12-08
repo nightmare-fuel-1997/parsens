@@ -50,9 +50,9 @@ def unit_config_payload(unit, slot, credential: MqttDeviceCredential | None) -> 
         "org_id": str(slot.org_id) if slot else None,
         "provisioning_status": slot.provisioning_status if slot else None,
         "mqtt": {
-            "host": os.environ.get("EMQX_HOST", "127.0.0.1"),
-            "port": int(os.environ.get("EMQX_PORT", "1883")),
-            "tls": os.environ.get("EMQX_TLS", "0") == "1",
+            "host": os.environ.get("MQTT_PUBLIC_HOST") or os.environ.get("EMQX_HOST", "127.0.0.1"),
+            "port": int(os.environ.get("MQTT_PUBLIC_PORT") or os.environ.get("EMQX_PORT", "1883")),
+            "tls": (os.environ.get("MQTT_PUBLIC_TLS") or os.environ.get("EMQX_TLS", "0")) == "1",
         },
         "credential": {
             "username": credential.username if credential else unit.unit_id,
@@ -270,3 +270,24 @@ def revoke_unit_acls(unit_id: str, *, keep_device_lane: bool = False) -> dict:
         deleted_count, _ = MqttAclRule.objects.filter(username=unit_id).delete()
         transaction.on_commit(lambda uid=unit_id: _delete_unit_acls_from_emqx(uid))
     return {"revoked": deleted_count, "reachable": True}
+
+
+def kick_unit_client(unit_id: str) -> bool:
+    """Disconnect a live MQTT client session on EMQX so revocation/rotation takes effect immediately."""
+    if not os.environ.get("EMQX_API_URL", "").strip():
+        return False
+    import urllib.parse
+
+    try:
+        status, _ = _emqx_request(
+            "DELETE",
+            "/api/v5/clients/" + urllib.parse.quote(unit_id, safe=""),
+            timeout=2.0,
+        )
+        ok = status in (200, 204, 404)
+        if not ok:
+            logger.warning("EMQX client kick failed for unit=%s status=%s", unit_id, status)
+        return ok
+    except Exception:
+        logger.warning("EMQX client kick raised for unit=%s", unit_id, exc_info=True)
+        return False

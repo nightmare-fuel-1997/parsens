@@ -6,11 +6,9 @@ import logging
 import os
 
 import redis
-from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-SLOT_STATUS_CACHE_KEY = "slot:status:{slot_id}"
 _redis_client = None
 
 
@@ -35,23 +33,16 @@ def invalidate_slot_caches(
     *,
     client=None,
 ) -> None:
-    """Invalidate subscriber binding/negative/status caches and Django slot status cache."""
+    """Invalidate subscriber binding/negative caches (preserving live LWT unit status)."""
     keys_to_del: list[str] = []
     if slot_id is not None:
-        s_id = str(slot_id)
-        try:
-            cache.delete(SLOT_STATUS_CACHE_KEY.format(slot_id=s_id))
-        except Exception:
-            logger.exception("failed to invalidate django status cache for slot %s", s_id)
-        keys_to_del.append(f"slot:status:{s_id}")
+        keys_to_del.append(f"slot:status:{slot_id}")
 
-    if unit_id:
+    if unit_id and org_id:
         u_id = str(unit_id)
-        keys_to_del.append(f"unit:status:{u_id}")
-        if org_id:
-            o_id = str(org_id)
-            keys_to_del.append(f"unit:bind:{o_id}:{u_id}")
-            keys_to_del.append(f"unit:neg:{o_id}:{u_id}")
+        o_id = str(org_id)
+        keys_to_del.append(f"unit:bind:{o_id}:{u_id}")
+        keys_to_del.append(f"unit:neg:{o_id}:{u_id}")
 
     if not keys_to_del:
         return
@@ -61,3 +52,14 @@ def invalidate_slot_caches(
         r.delete(*keys_to_del)
     except Exception:
         logger.exception("failed to invalidate redis caches: %s", keys_to_del)
+
+
+def clear_unit_status(unit_id: str | None, *, client=None) -> None:
+    """Clear live LWT status hash when a physical unit is explicitly retired or replaced."""
+    if not unit_id:
+        return
+    try:
+        r = client or get_redis_client()
+        r.delete(f"unit:status:{unit_id}")
+    except Exception:
+        logger.exception("failed to clear unit status cache for %s", unit_id)

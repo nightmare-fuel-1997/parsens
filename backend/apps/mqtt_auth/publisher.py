@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _config() -> dict:
         "tls_insecure": os.environ.get("MQTT_TLS_INSECURE", "").strip().lower() in {"1", "true", "yes"},
         "username": os.environ.get("PUBLISHER_USERNAME", "").strip() or None,
         "password": os.environ.get("PUBLISHER_PASSWORD", ""),
-        "client_id": f"{base_client_id}-{os.getpid()}",
+        "client_id": f"{base_client_id}-{socket.gethostname()}-{os.getpid()}"[:64],
     }
 
 
@@ -104,12 +105,24 @@ def _build_client():
             context.verify_mode = ssl.CERT_NONE
         client.tls_set_context(context)
 
+    connected_evt = threading.Event()
+
+    def _on_connect(_c, _ud, _flags, reason_code, _props):
+        if reason_code == 0:
+            connected_evt.set()
+
+    client.on_connect = _on_connect
+
     try:
         client.connect(cfg["host"], cfg["port"], keepalive=60)
     except OSError as exc:
         logger.warning("publisher cannot reach %s:%s (%s)", cfg["host"], cfg["port"], exc)
         return None
     client.loop_start()
+    if not connected_evt.wait(timeout=3.0):
+        logger.warning("publisher timed out waiting for CONNACK from %s:%s", cfg["host"], cfg["port"])
+        _shutdown(client)
+        return None
     return client
 
 
@@ -119,12 +132,13 @@ def get_client():
         if _client_injected:
             return _client
         cfg = _config()
-        if _client is not None and _client_config == cfg:
-            try:
-                if _client.is_connected():
-                    return _client
-            except Exception:
-                pass
+        if _client is not None:
+            if _client_config == cfg:
+                try:
+                    if _client.is_connected():
+                        return _client
+                except Exception:
+                    pass
             _shutdown(_client)
             _client = None
         _client = _build_client()
